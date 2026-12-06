@@ -1,0 +1,2024 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Cloud,
+  Copy,
+  Download,
+  FileText,
+  Folder,
+  Image,
+  Info,
+  LayoutGrid,
+  Link2,
+  LogOut,
+  Palette,
+  Pin,
+  PlayCircle,
+  Plus,
+  Puzzle,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Sliders,
+  Trash2,
+  Upload,
+  User,
+} from "lucide-react";
+import { CRYSTAL_THEMES, AppThemePreset } from "../data/themes";
+import {
+  accountSignIn,
+  accountSignOut,
+  accountSyncNow,
+  buildDiagnosticReport,
+  exportStateBackup,
+  importStateBackup,
+  installAddonUrl,
+  installPluginRepo,
+  refreshAllAddons,
+  refreshPluginRepos,
+} from "../data/storage";
+import { QuernStrings } from "../i18n/strings";
+import {
+  CardCornerPreset,
+  CardShapePreset,
+  CardSizePreset,
+  ContinueWatchingAction,
+  ContinueWatchingSort,
+  DesktopRuntimeInfo,
+  DesktopState,
+  HomeCollection,
+  NavigationStyle,
+  PublicAccountState,
+  SafeModeState,
+  UserProfile,
+} from "../model/state";
+import { ProfileAvatarCircle, ProfileAvatarPicker } from "./ProfileAvatar";
+import { ProfileBackgroundPicker } from "./ProfileBackground";
+
+export type SettingsSection =
+  | "account"
+  | "profile"
+  | "addons"
+  | "appearance"
+  | "layout"
+  | "playback"
+  | "integrations"
+  | "advanced"
+  | "about";
+
+interface SearchEntry {
+  titleEn: string;
+  titleAr: string;
+  keywords: string;
+  section: SettingsSection;
+  subTab?: "addons" | "plugins";
+}
+
+const SEARCH_INDEX: SearchEntry[] = [
+  { titleEn: "Quern Account & Cloud Sync", titleAr: "حساب Quern والمزامنة", keywords: "account login sign in sync email password حساب مزامنة تسجيل", section: "account" },
+  { titleEn: "Export / Import JSON Backup", titleAr: "تصدير واستيراد نسخة JSON", keywords: "backup export import json نسخة احتياطية", section: "account" },
+  { titleEn: "Profiles & Crystal Avatars", titleAr: "البروفايلات وصور الكريستال", keywords: "profile avatar picture monogram بروفايل صورة", section: "profile" },
+  { titleEn: "Stremio Addons & Catalogs", titleAr: "إضافات Stremio والكتالوجات", keywords: "addon stremio manifest catalog إضافة كتالوج", section: "addons", subTab: "addons" },
+  { titleEn: "Plugins & Repositories", titleAr: "الإضافات البرمجية والمستودعات", keywords: "plugin repo sandbox javascript مستودع إضافات برمجية", section: "addons", subTab: "plugins" },
+  { titleEn: "Crystal Themes", titleAr: "سمات الكريستال", keywords: "theme crystal onyx slate silver sapphire aurora amber سمة لون", section: "appearance" },
+  { titleEn: "AMOLED Pure Black", titleAr: "أسود نقي AMOLED", keywords: "amoled black dark oled أسود نقي", section: "appearance" },
+  { titleEn: "Profile Background", titleAr: "خلفية البروفايل", keywords: "background wallpaper crystal خلفية", section: "appearance" },
+  { titleEn: "Language & Interface Size", titleAr: "اللغة وحجم الواجهة", keywords: "language arabic english scale zoom لغة عربي حجم", section: "appearance" },
+  { titleEn: "Navigation Style & Auto-Hide Sidebar", titleAr: "نمط التنقّل والشريط الجانبي", keywords: "sidebar top bar autohide nav شريط جانبي علوي", section: "layout" },
+  { titleEn: "Card Size, Shape & Corners", titleAr: "حجم وشكل وزوايا البطاقات", keywords: "card poster size shape portrait landscape square corner بطاقة بوستر", section: "layout" },
+  { titleEn: "Continue Watching Sort & Action", titleAr: "أكمل المشاهدة", keywords: "continue watching hero ratings labels أكمل المشاهدة", section: "layout" },
+  { titleEn: "Collections", titleAr: "المجموعات", keywords: "collection folder pin مجموعة مجلد تثبيت", section: "layout" },
+  { titleEn: "Home Row Order", titleAr: "ترتيب صفوف الرئيسية", keywords: "home row order reorder ترتيب صفوف", section: "layout" },
+  { titleEn: "Player Engine & External Player", titleAr: "المشغّل المدمج والخارجي", keywords: "player mpv vlc external speed skip مشغل سرعة", section: "playback" },
+  { titleEn: "Subtitles Language, Size & Style", titleAr: "إعدادات الترجمة", keywords: "subtitle srt vtt color size delay ترجمة خط", section: "playback" },
+  { titleEn: "Integrations & Sync Isolation", titleAr: "التكاملات وعزل المزامنة", keywords: "integrations debrid tmdb trakt tv phone تكامل", section: "integrations" },
+  { titleEn: "Safe Mode, Cache & Source Memory", titleAr: "الوضع الآمن والذاكرة المؤقتة", keywords: "safe mode clear cache history source memory وضع آمن مسح", section: "advanced" },
+  { titleEn: "Diagnostic Report & Version", titleAr: "تقرير التشخيص والإصدار", keywords: "diagnostic crash report about version license تشخيص أعطال إصدار", section: "about" },
+];
+
+const LICENSES_TEXT = `Quern Windows v1.12.0 — Open-Source Licenses
+
+• Quern (MIT License)
+• Tauri v2, React 19, Vite, hls.js, lucide-react (MIT / Apache-2.0)
+• mpv media player (GPLv2+ / LGPLv2.1+)
+• Original Quern Crystal Avatars, Backgrounds & Faceted Q Icons — Shadow Studio`;
+
+function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button
+      role="switch"
+      aria-checked={checked}
+      className={`q-toggle ${checked ? "on" : ""}`}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="q-toggle-thumb" />
+    </button>
+  );
+}
+
+export function SettingsView({
+  state,
+  account,
+  runtime,
+  safeMode,
+  strings,
+  initialSection = "account",
+  openDiagnosticsOnMount = false,
+  onUpdateState,
+  onAccountSynced,
+  onAddonsChanged,
+  onRestartNormally,
+}: {
+  state: DesktopState;
+  account: PublicAccountState;
+  runtime: DesktopRuntimeInfo;
+  safeMode: SafeModeState;
+  strings: QuernStrings;
+  initialSection?: SettingsSection;
+  openDiagnosticsOnMount?: boolean;
+  onUpdateState: (updater: (prev: DesktopState) => DesktopState) => void;
+  onAccountSynced: (nextAccount: PublicAccountState, nextState: DesktopState) => void;
+  onAddonsChanged: () => void;
+  onRestartNormally: () => void;
+}) {
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [addonsSubTab, setAddonsSubTab] = useState<"addons" | "plugins">("addons");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [avatarTargetId, setAvatarTargetId] = useState<string | null>(null);
+  const [bgTargetId, setBgTargetId] = useState<string | null>(null);
+  const [showLicenses, setShowLicenses] = useState(false);
+
+  // Diagnostic report modal
+  const [diagText, setDiagText] = useState<string | null>(null);
+  const [diagCopied, setDiagCopied] = useState(false);
+
+  // Account form
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMsg, setAuthMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Addon form
+  const [addonUrl, setAddonUrl] = useState("");
+  const [addonBusy, setAddonBusy] = useState(false);
+  const [addonMsg, setAddonMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Plugin repo form
+  const [pluginUrl, setPluginUrl] = useState("");
+  const [pluginBusy, setPluginBusy] = useState(false);
+  const [pluginMsg, setPluginMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Collections form
+  const [newColName, setNewColName] = useState("");
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
+
+  useEffect(() => {
+    if (openDiagnosticsOnMount) {
+      setSection("about");
+      void openDiagnostics();
+    }
+  }, [openDiagnosticsOnMount]);
+
+  const activeProfile =
+    state.profiles.find((p) => p.id === state.activeProfileId) ?? state.profiles[0];
+  const avatarTarget = state.profiles.find((p) => p.id === avatarTargetId) ?? null;
+  const bgTarget = state.profiles.find((p) => p.id === bgTargetId) ?? null;
+
+  const updateProfile = (id: string, fn: (p: UserProfile) => UserProfile) => {
+    onUpdateState((prev) => ({
+      ...prev,
+      profiles: prev.profiles.map((p) => (p.id === id ? fn(p) : p)),
+    }));
+  };
+
+  const openDiagnostics = async () => {
+    const text = await buildDiagnosticReport();
+    setDiagText(text);
+    setDiagCopied(false);
+  };
+
+  const copyDiagnostics = async () => {
+    if (!diagText) return;
+    try {
+      await navigator.clipboard.writeText(diagText);
+      setDiagCopied(true);
+      setTimeout(() => setDiagCopied(false), 2500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSignIn = async () => {
+    if (!email.trim() || !password) return;
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const res = await accountSignIn(email, password);
+      setPassword("");
+      onAccountSynced(res.account, res.state);
+      setAuthMsg({
+        ok: true,
+        text: `${strings.signedInAs} ${res.account.email} (${res.state.addons.length} addons, ${res.state.profiles.length} profiles)`,
+      });
+    } catch (e) {
+      setAuthMsg({ ok: false, text: String(e) });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const res = await accountSyncNow();
+      onAccountSynced(res.account, res.state);
+      setAuthMsg({
+        ok: true,
+        text: `Synced (${res.state.addons.length} addons, ${res.state.collections.length} collections, ${res.state.pluginRepos.length} plugin repos)`,
+      });
+    } catch (e) {
+      setAuthMsg({ ok: false, text: String(e) });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    const res = await accountSignOut();
+    onAccountSynced(res.account, res.state);
+    setAuthMsg(null);
+  };
+
+  const handleInstallAddon = async () => {
+    if (!addonUrl.trim()) return;
+    setAddonBusy(true);
+    setAddonMsg(null);
+    try {
+      const nextState = await installAddonUrl(addonUrl.trim());
+      setAddonUrl("");
+      onUpdateState(() => nextState);
+      onAddonsChanged();
+      setAddonMsg({ ok: true, text: `Installed (${nextState.addons.length} total addons)` });
+    } catch (e) {
+      setAddonMsg({ ok: false, text: String(e) });
+    } finally {
+      setAddonBusy(false);
+    }
+  };
+
+  const handleRefreshAddons = async () => {
+    setAddonBusy(true);
+    setAddonMsg(null);
+    try {
+      const nextState = await refreshAllAddons();
+      onUpdateState(() => nextState);
+      onAddonsChanged();
+      setAddonMsg({ ok: true, text: `Refreshed ${nextState.addons.length} addons` });
+    } catch (e) {
+      setAddonMsg({ ok: false, text: String(e) });
+    } finally {
+      setAddonBusy(false);
+    }
+  };
+
+  const handleInstallPluginRepo = async () => {
+    if (!pluginUrl.trim()) return;
+    setPluginBusy(true);
+    setPluginMsg(null);
+    try {
+      const nextState = await installPluginRepo(pluginUrl.trim());
+      setPluginUrl("");
+      onUpdateState(() => nextState);
+      setPluginMsg({ ok: true, text: `Added repository (${nextState.pluginRepos.length} total)` });
+    } catch (e) {
+      setPluginMsg({ ok: false, text: String(e) });
+    } finally {
+      setPluginBusy(false);
+    }
+  };
+
+  const handleRefreshPluginRepos = async () => {
+    setPluginBusy(true);
+    setPluginMsg(null);
+    try {
+      const nextState = await refreshPluginRepos();
+      onUpdateState(() => nextState);
+      setPluginMsg({ ok: true, text: `Refreshed ${nextState.pluginRepos.length} repositories` });
+    } catch (e) {
+      setPluginMsg({ ok: false, text: String(e) });
+    } finally {
+      setPluginBusy(false);
+    }
+  };
+
+  const handleExportBackup = async () => {
+    try {
+      const json = await exportStateBackup();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `quern-windows-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupMsg("Backup exported.");
+    } catch (e) {
+      setBackupMsg(String(e));
+    }
+  };
+
+  const handleImportBackup = async (file: File) => {
+    try {
+      const text = await file.text();
+      const nextState = await importStateBackup(text);
+      onUpdateState(() => nextState);
+      onAddonsChanged();
+      setBackupMsg("Backup imported successfully.");
+    } catch (e) {
+      setBackupMsg(String(e));
+    }
+  };
+
+  const moveAddon = (idx: number, delta: number) => {
+    const target = idx + delta;
+    if (target < 0 || target >= state.addons.length) return;
+    onUpdateState((prev) => {
+      const copy = [...prev.addons];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return { ...prev, addons: copy.map((a, i) => ({ ...a, priority: i })) };
+    });
+    onAddonsChanged();
+  };
+
+  const selectCrystalTheme = (preset: AppThemePreset) => {
+    const def = CRYSTAL_THEMES.find((t) => t.id === preset) ?? CRYSTAL_THEMES[0];
+    onUpdateState((prev) => ({
+      ...prev,
+      theme: preset,
+      profiles: prev.profiles.map((p) =>
+        p.id === prev.activeProfileId
+          ? { ...p, backgroundKey: def.backgroundKey, backgroundUrl: null }
+          : p
+      ),
+    }));
+  };
+
+  const allCatalogEntries = useMemo(
+    () =>
+      state.addons.flatMap((addon) =>
+        addon.catalogs
+          .filter((c) => !c.extra.some((e) => e.isRequired && e.name === "search"))
+          .map((cat) => ({
+            key: `${addon.id}:${cat.type}:${cat.id}`,
+            label: cat.name || cat.id,
+            addonName: addon.name,
+            mediaType: cat.type,
+          }))
+      ),
+    [state.addons]
+  );
+
+  // Build ordered list of Home row keys for the Home Row Order editor
+  const allOrderableRowKeys = useMemo(() => {
+    const defaultKeys = [
+      ...state.collections.filter((c) => c.pinned).map((c) => ({
+        key: `collection_${c.id}`,
+        label: `${c.name} (${strings.collectionsTitle})`,
+      })),
+      ...allCatalogEntries
+        .filter((c) => !state.hiddenCatalogKeys.includes(c.key))
+        .map((c) => ({
+          key: c.key,
+          label: `${c.label} · ${c.addonName}`,
+        })),
+    ];
+    if (!state.homeRowOrder.length) return defaultKeys;
+    const byKey = new Map(defaultKeys.map((d) => [d.key, d]));
+    const ordered: { key: string; label: string }[] = [];
+    const seen = new Set<string>();
+    for (const k of state.homeRowOrder) {
+      const item = byKey.get(k);
+      if (item && !seen.has(k)) {
+        ordered.push(item);
+        seen.add(k);
+      }
+    }
+    for (const d of defaultKeys) {
+      if (!seen.has(d.key)) ordered.push(d);
+    }
+    return ordered;
+  }, [state.collections, state.hiddenCatalogKeys, state.homeRowOrder, allCatalogEntries, strings.collectionsTitle]);
+
+  const moveHomeRow = (idx: number, delta: number) => {
+    const target = idx + delta;
+    if (target < 0 || target >= allOrderableRowKeys.length) return;
+    const keys = allOrderableRowKeys.map((r) => r.key);
+    const [moved] = keys.splice(idx, 1);
+    keys.splice(target, 0, moved);
+    onUpdateState((prev) => ({ ...prev, homeRowOrder: keys }));
+  };
+
+  // Exact 9 Settings Groups from Quern v1.10.0+
+  const navItems: [SettingsSection, string, typeof Cloud][] = [
+    ["account", strings.secAccount, Cloud],
+    ["profile", strings.secProfile, User],
+    ["addons", strings.secAddons, Puzzle],
+    ["appearance", strings.secAppearance, Palette],
+    ["layout", strings.secLayout, LayoutGrid],
+    ["playback", strings.secPlayback, PlayCircle],
+    ["integrations", strings.secIntegrations, Link2],
+    ["advanced", strings.secAdvanced, Sliders],
+    ["about", strings.secAbout, Info],
+  ];
+
+  const searchHits = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return SEARCH_INDEX.filter(
+      (entry) =>
+        entry.titleEn.toLowerCase().includes(q) ||
+        entry.titleAr.toLowerCase().includes(q) ||
+        entry.keywords.toLowerCase().includes(q)
+    );
+  }, [searchQuery]);
+
+  const createCollection = () => {
+    const name = newColName.trim();
+    if (!name) return;
+    const id = `col_${Date.now().toString(36)}`;
+    const next: HomeCollection = { id, name, pinned: true, folders: [] };
+    onUpdateState((prev) => ({ ...prev, collections: [...prev.collections, next] }));
+    setNewColName("");
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+        <h1 className="q-serif-title" style={{ fontSize: 30 }}>
+          {strings.settingsTitle}
+        </h1>
+
+        {/* Bilingual Settings Search */}
+        <div style={{ position: "relative", width: "min(340px, 100%)" }}>
+          <Search
+            size={15}
+            style={{
+              position: "absolute",
+              top: "50%",
+              insetInlineStart: 12,
+              transform: "translateY(-50%)",
+              color: "var(--q-text-muted)",
+              pointerEvents: "none",
+            }}
+          />
+          <input
+            className="q-input"
+            style={{ paddingInlineStart: 36 }}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={strings.settingsSearchPlaceholder}
+          />
+          {searchHits.length > 0 && (
+            <div
+              style={{
+                position: "absolute",
+                top: "calc(100% + 6px)",
+                insetInlineStart: 0,
+                insetInlineEnd: 0,
+                zIndex: 30,
+                borderRadius: 14,
+                background: "var(--q-surface-strong)",
+                border: "1px solid var(--q-border-strong)",
+                backdropFilter: "blur(20px)",
+                padding: 6,
+                display: "flex",
+                flexDirection: "column",
+                gap: 2,
+                boxShadow: "0 16px 40px rgba(0,0,0,0.55)",
+              }}
+            >
+              {searchHits.map((hit) => (
+                <button
+                  key={`${hit.section}_${hit.titleEn}`}
+                  className="q-rail-item"
+                  style={{ padding: "8px 12px", fontSize: 13 }}
+                  onClick={() => {
+                    setSection(hit.section);
+                    if (hit.subTab) setAddonsSubTab(hit.subTab);
+                    setSearchQuery("");
+                  }}
+                >
+                  <span>{state.language === "ar" ? hit.titleAr : hit.titleEn}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="q-settings-layout">
+        {/* 9-Group Settings Navigation */}
+        <nav className="q-settings-nav">
+          {navItems.map(([id, label, Icon]) => (
+            <button
+              key={id}
+              className={`q-rail-item ${section === id ? "active" : ""}`}
+              onClick={() => setSection(id)}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        {/* Right Pane */}
+        <div className="q-settings-content">
+          {/* 1. ACCOUNT */}
+          {section === "account" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                  {strings.accountTitle}
+                </h2>
+                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.65, color: "var(--q-text-muted)" }}>
+                  {strings.accountDesc}
+                </p>
+
+                {account.isSignedIn ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                    <div
+                      style={{
+                        padding: "12px 14px",
+                        borderRadius: 12,
+                        background: "rgba(16,185,129,0.12)",
+                        border: "1px solid rgba(16,185,129,0.32)",
+                        fontSize: 13.5,
+                      }}
+                    >
+                      <strong>{strings.signedInAs}:</strong> {account.email}
+                    </div>
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      <button className="q-btn primary" disabled={authBusy} onClick={() => void handleSyncNow()}>
+                        <RefreshCw size={15} />
+                        <span>{authBusy ? strings.syncingBtn : strings.syncNowBtn}</span>
+                      </button>
+                      <button className="q-btn danger" disabled={authBusy} onClick={() => void handleSignOut()}>
+                        <LogOut size={15} />
+                        <span>{strings.signOutBtn}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 460 }}>
+                    <input
+                      className="q-input"
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={strings.emailLabel}
+                    />
+                    <input
+                      className="q-input"
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleSignIn();
+                      }}
+                      placeholder={strings.passwordLabel}
+                    />
+                    <div>
+                      <button className="q-btn primary" disabled={authBusy} onClick={() => void handleSignIn()}>
+                        <span>{authBusy ? strings.signingInBtn : strings.signInBtn}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {authMsg && (
+                  <div style={{ fontSize: 13, color: authMsg.ok ? "#86efac" : "#fca5a5" }}>
+                    {authMsg.text}
+                  </div>
+                )}
+              </section>
+
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                  <button className="q-btn" onClick={() => void handleExportBackup()}>
+                    <Download size={15} />
+                    <span>{strings.backupExportBtn}</span>
+                  </button>
+                  <label className="q-btn" style={{ cursor: "pointer" }}>
+                    <Upload size={15} />
+                    <span>{strings.backupImportBtn}</span>
+                    <input
+                      type="file"
+                      accept=".json"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleImportBackup(f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                  {backupMsg && <span style={{ fontSize: 12.5, color: "#86efac" }}>{backupMsg}</span>}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 2. PROFILE */}
+          {section === "profile" && (
+            <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.manageProfiles}
+              </h2>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {state.profiles.map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 14,
+                      padding: "12px 14px",
+                      borderRadius: 14,
+                      background: "rgba(255,255,255,0.04)",
+                      border: p.id === state.activeProfileId ? "1px solid var(--q-focus-ring)" : "1px solid var(--q-border)",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                      <ProfileAvatarCircle profile={p} size={46} />
+                      <div>
+                        <div style={{ fontSize: 15, fontWeight: 700 }}>{p.name}</div>
+                        <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                          {strings.bgNames[p.backgroundKey ?? ""] ?? p.backgroundKey ?? "Crystal"}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button className="q-btn" onClick={() => setAvatarTargetId(p.id)}>
+                        <User size={14} />
+                        <span>{strings.pictureLabel}</span>
+                      </button>
+                      <button className="q-btn" onClick={() => setBgTargetId(p.id)}>
+                        <Image size={14} />
+                        <span>{strings.backgroundLabel}</span>
+                      </button>
+                      {state.profiles.length > 1 && (
+                        <button
+                          className="q-btn danger"
+                          onClick={() =>
+                            onUpdateState((prev) => {
+                              const remaining = prev.profiles.filter((x) => x.id !== p.id);
+                              return {
+                                ...prev,
+                                profiles: remaining,
+                                activeProfileId:
+                                  prev.activeProfileId === p.id ? remaining[0].id : prev.activeProfileId,
+                              };
+                            })
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div>
+                <button
+                  className="q-btn danger"
+                  onClick={() =>
+                    onUpdateState((prev) => ({
+                      ...prev,
+                      progress: prev.progress.filter((pr) => pr.profileId !== activeProfile.id),
+                    }))
+                  }
+                >
+                  <Trash2 size={14} />
+                  <span>{strings.clearHistoryBtn}</span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* 3. ADDONS & CATALOGS (+ PLUGINS SUB-TAB) */}
+          {section === "addons" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <div className="q-pill-row">
+                <button
+                  className={`q-pill ${addonsSubTab === "addons" ? "active" : ""}`}
+                  onClick={() => setAddonsSubTab("addons")}
+                >
+                  {strings.secAddons} ({state.addons.length})
+                </button>
+                <button
+                  className={`q-pill ${addonsSubTab === "plugins" ? "active" : ""}`}
+                  onClick={() => setAddonsSubTab("plugins")}
+                >
+                  {strings.pluginsTitle} ({state.pluginRepos.reduce((acc, r) => acc + r.plugins.length, 0)})
+                </button>
+              </div>
+
+              {addonsSubTab === "addons" ? (
+                <>
+                  <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                      <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                        {strings.addonsTitle}
+                      </h2>
+                      {state.addons.length > 0 && (
+                        <button className="q-btn" disabled={addonBusy} onClick={() => void handleRefreshAddons()}>
+                          <RefreshCw size={14} />
+                          <span>{strings.refreshAddonsBtn}</span>
+                        </button>
+                      )}
+                    </div>
+                    <p style={{ margin: 0, fontSize: 13.5, color: "var(--q-text-muted)" }}>{strings.addonsDesc}</p>
+
+                    <div style={{ display: "flex", gap: 10 }}>
+                      <input
+                        className="q-input"
+                        value={addonUrl}
+                        onChange={(e) => setAddonUrl(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void handleInstallAddon();
+                        }}
+                        placeholder={strings.addonUrlPlaceholder}
+                      />
+                      <button className="q-btn primary" disabled={addonBusy} onClick={() => void handleInstallAddon()}>
+                        <Plus size={15} />
+                        <span>{addonBusy ? strings.installingBtn : strings.installAddonBtn}</span>
+                      </button>
+                    </div>
+                    {addonMsg && (
+                      <div style={{ fontSize: 13, color: addonMsg.ok ? "#86efac" : "#fca5a5" }}>
+                        {addonMsg.text}
+                      </div>
+                    )}
+
+                    {state.addons.length === 0 ? (
+                      <div style={{ fontSize: 13.5, color: "var(--q-text-muted)" }}>{strings.noAddonsInstalled}</div>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        {state.addons.map((addon, idx) => (
+                          <div
+                            key={addon.manifestUrl}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 12,
+                              padding: "12px 14px",
+                              borderRadius: 14,
+                              background: "rgba(255,255,255,0.04)",
+                              border: "1px solid var(--q-border)",
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: 14, fontWeight: 700 }}>
+                                {addon.name}{" "}
+                                <span style={{ fontSize: 11.5, color: "var(--q-text-muted)", fontWeight: 400 }}>
+                                  v{addon.version}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 12, color: "var(--q-text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {addon.catalogs.length} catalogs · {addon.types.join(", ")}
+                              </div>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <button className="q-btn" style={{ padding: "6px 8px" }} onClick={() => moveAddon(idx, -1)}>
+                                <ArrowUp size={13} />
+                              </button>
+                              <button className="q-btn" style={{ padding: "6px 8px" }} onClick={() => moveAddon(idx, 1)}>
+                                <ArrowDown size={13} />
+                              </button>
+                              <Toggle
+                                checked={addon.enabled}
+                                onChange={(val) => {
+                                  onUpdateState((prev) => ({
+                                    ...prev,
+                                    addons: prev.addons.map((a) =>
+                                      a.manifestUrl === addon.manifestUrl ? { ...a, enabled: val } : a
+                                    ),
+                                  }));
+                                  onAddonsChanged();
+                                }}
+                              />
+                              <button
+                                className="q-btn danger"
+                                style={{ padding: "6px 8px" }}
+                                onClick={() => {
+                                  onUpdateState((prev) => ({
+                                    ...prev,
+                                    addons: prev.addons.filter((a) => a.manifestUrl !== addon.manifestUrl),
+                                  }));
+                                  onAddonsChanged();
+                                }}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {allCatalogEntries.length > 0 && (
+                    <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <h3 className="q-serif-title" style={{ fontSize: 18 }}>
+                        {strings.manageCatalogsTitle}
+                      </h3>
+                      <p style={{ margin: 0, fontSize: 13, color: "var(--q-text-muted)" }}>{strings.manageCatalogsDesc}</p>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 280, overflowY: "auto" }}>
+                        {allCatalogEntries.map((cat) => {
+                          const visible = !state.hiddenCatalogKeys.includes(cat.key);
+                          return (
+                            <div
+                              key={cat.key}
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                padding: "8px 12px",
+                                borderRadius: 10,
+                                background: "rgba(255,255,255,0.03)",
+                              }}
+                            >
+                              <div style={{ fontSize: 13 }}>
+                                <strong>{cat.label}</strong>{" "}
+                                <span style={{ color: "var(--q-text-muted)" }}>
+                                  ({cat.mediaType} · {cat.addonName})
+                                </span>
+                              </div>
+                              <Toggle
+                                checked={visible}
+                                onChange={(show) => {
+                                  onUpdateState((prev) => ({
+                                    ...prev,
+                                    hiddenCatalogKeys: show
+                                      ? prev.hiddenCatalogKeys.filter((k) => k !== cat.key)
+                                      : [...prev.hiddenCatalogKeys, cat.key],
+                                  }));
+                                  onAddonsChanged();
+                                }}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                </>
+              ) : (
+                /* PLUGINS SUB-TAB (v1.11.0) */
+                <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                        {strings.pluginsTitle}
+                      </h2>
+                      <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--q-text-muted)" }}>
+                        {strings.pluginsDesc}
+                      </p>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{strings.pluginsMasterLabel}</span>
+                      <Toggle
+                        checked={state.pluginsEnabled}
+                        onChange={(v) => onUpdateState((prev) => ({ ...prev, pluginsEnabled: v }))}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <input
+                      className="q-input"
+                      value={pluginUrl}
+                      onChange={(e) => setPluginUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void handleInstallPluginRepo();
+                      }}
+                      placeholder={strings.pluginRepoPlaceholder}
+                    />
+                    <button className="q-btn primary" disabled={pluginBusy} onClick={() => void handleInstallPluginRepo()}>
+                      <Plus size={15} />
+                      <span>{strings.addPluginRepoBtn}</span>
+                    </button>
+                    {state.pluginRepos.length > 0 && (
+                      <button className="q-btn" disabled={pluginBusy} onClick={() => void handleRefreshPluginRepos()}>
+                        <RefreshCw size={14} />
+                      </button>
+                    )}
+                  </div>
+                  {pluginMsg && (
+                    <div style={{ fontSize: 13, color: pluginMsg.ok ? "#86efac" : "#fca5a5" }}>
+                      {pluginMsg.text}
+                    </div>
+                  )}
+
+                  {state.pluginRepos.length === 0 ? (
+                    <div style={{ fontSize: 13, color: "var(--q-text-muted)" }}>
+                      No plugin repositories added yet.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      {state.pluginRepos.map((repo) => (
+                        <div
+                          key={repo.id}
+                          style={{
+                            padding: "14px 16px",
+                            borderRadius: 14,
+                            background: "rgba(255,255,255,0.04)",
+                            border: "1px solid var(--q-border)",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 10,
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                            <div>
+                              <div style={{ fontSize: 14.5, fontWeight: 700 }}>
+                                {repo.name} <span style={{ fontSize: 11.5, color: "var(--q-text-muted)" }}>v{repo.version}</span>
+                              </div>
+                              {repo.description && (
+                                <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{repo.description}</div>
+                              )}
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              {!repo.acceptedAt && (
+                                <button
+                                  className="q-btn primary"
+                                  style={{ padding: "5px 12px", fontSize: 12 }}
+                                  onClick={() =>
+                                    onUpdateState((prev) => ({
+                                      ...prev,
+                                      pluginRepos: prev.pluginRepos.map((r) =>
+                                        r.id === repo.id ? { ...r, acceptedAt: Date.now() } : r
+                                      ),
+                                    }))
+                                  }
+                                >
+                                  Confirm Hosts
+                                </button>
+                              )}
+                              <Toggle
+                                checked={repo.enabled}
+                                onChange={(val) =>
+                                  onUpdateState((prev) => ({
+                                    ...prev,
+                                    pluginRepos: prev.pluginRepos.map((r) =>
+                                      r.id === repo.id ? { ...r, enabled: val } : r
+                                    ),
+                                  }))
+                                }
+                              />
+                              <button
+                                className="q-btn danger"
+                                style={{ padding: "6px 8px" }}
+                                onClick={() =>
+                                  onUpdateState((prev) => ({
+                                    ...prev,
+                                    pluginRepos: prev.pluginRepos.filter((r) => r.id !== repo.id),
+                                  }))
+                                }
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                            {repo.plugins.map((pl) => (
+                              <div
+                                key={pl.id}
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  padding: "8px 12px",
+                                  borderRadius: 10,
+                                  background: "rgba(0,0,0,0.28)",
+                                }}
+                              >
+                                <div>
+                                  <div style={{ fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}>
+                                    <span>{pl.name}</span>
+                                    <span className="q-badge-plugin">{pl.types.join(" / ")}</span>
+                                    {pl.autoDisabled && (
+                                      <span className="q-badge-suspect">Paused (3 failures)</span>
+                                    )}
+                                  </div>
+                                  <div style={{ fontSize: 11.5, color: "var(--q-text-muted)" }}>
+                                    Hosts: {pl.hosts.join(", ") || "none"}
+                                  </div>
+                                </div>
+                                <Toggle
+                                  checked={pl.enabled && !pl.autoDisabled}
+                                  onChange={(val) =>
+                                    onUpdateState((prev) => ({
+                                      ...prev,
+                                      pluginRepos: prev.pluginRepos.map((r) =>
+                                        r.id === repo.id
+                                          ? {
+                                              ...r,
+                                              plugins: r.plugins.map((x) =>
+                                                x.id === pl.id
+                                                  ? { ...x, enabled: val, autoDisabled: false, consecutiveFailures: 0 }
+                                                  : x
+                                              ),
+                                            }
+                                          : r
+                                      ),
+                                    }))
+                                  }
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* 4. APPEARANCE (6 Crystal Themes + AMOLED + Profile Background + Language + Scale) */}
+          {section === "appearance" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <div>
+                  <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                    {strings.crystalThemesTitle}
+                  </h2>
+                  <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--q-text-muted)" }}>
+                    {strings.crystalThemesDesc}
+                  </p>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12 }}>
+                  {CRYSTAL_THEMES.map((t) => {
+                    const active = state.theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        onClick={() => selectCrystalTheme(t.id)}
+                        style={{
+                          position: "relative",
+                          height: 86,
+                          borderRadius: 14,
+                          overflow: "hidden",
+                          border: active ? `2px solid ${t.focusRing}` : "1px solid var(--q-border)",
+                          background: t.background,
+                          textAlign: "start",
+                          padding: 12,
+                          display: "flex",
+                          flexDirection: "column",
+                          justifyContent: "flex-end",
+                        }}
+                      >
+                        <img
+                          src={`/backgrounds/bg_${t.slug}_land.webp`}
+                          alt=""
+                          style={{
+                            position: "absolute",
+                            inset: 0,
+                            width: "100%",
+                            height: "100%",
+                            objectFit: "cover",
+                            opacity: 0.72,
+                          }}
+                        />
+                        <div
+                          style={{
+                            position: "absolute",
+                            inset: 0,
+                            background: "linear-gradient(180deg, rgba(0,0,0,0.12), rgba(0,0,0,0.82))",
+                          }}
+                        />
+                        <div style={{ position: "relative", zIndex: 2, display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
+                          <span style={{ fontSize: 13.5, fontWeight: 700, color: "#fff" }}>
+                            {state.language === "ar" ? t.nameAr : t.nameEn}
+                          </span>
+                          <span
+                            style={{
+                              width: 14,
+                              height: 14,
+                              borderRadius: 999,
+                              background: t.accent,
+                              border: "1.5px solid #fff",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            {active && <Check size={9} color={t.onAccent} />}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* AMOLED Pure Black Toggle */}
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 4 }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600 }}>{strings.amoledLabel}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--q-text-muted)" }}>{strings.amoledDesc}</div>
+                  </div>
+                  <Toggle
+                    checked={state.amoledPureBlack}
+                    onChange={(v) => onUpdateState((prev) => ({ ...prev, amoledPureBlack: v }))}
+                  />
+                </div>
+              </section>
+
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600 }}>{strings.languageLabel}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--q-text-muted)" }}>{strings.languageDesc}</div>
+                  </div>
+                  <div className="q-pill-row">
+                    <button
+                      className={`q-pill ${state.language === "en" ? "active" : ""}`}
+                      onClick={() => onUpdateState((prev) => ({ ...prev, language: "en" }))}
+                    >
+                      English
+                    </button>
+                    <button
+                      className={`q-pill ${state.language === "ar" ? "active" : ""}`}
+                      onClick={() => onUpdateState((prev) => ({ ...prev, language: "ar" }))}
+                    >
+                      العربية (RTL)
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600 }}>
+                      {strings.uiScaleLabel}: {state.uiScalePercent}%
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "var(--q-text-muted)" }}>{strings.uiScaleDesc}</div>
+                  </div>
+                  <div className="q-pill-row">
+                    {[75, 85, 90, 100].map((pct) => (
+                      <button
+                        key={pct}
+                        className={`q-pill ${state.uiScalePercent === pct ? "active" : ""}`}
+                        onClick={() => onUpdateState((prev) => ({ ...prev, uiScalePercent: pct }))}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>
+                    {strings.chooseBackground} ({activeProfile.name})
+                  </div>
+                  <ProfileBackgroundPicker
+                    selectedKey={activeProfile.backgroundKey}
+                    customUrl={activeProfile.backgroundUrl}
+                    strings={strings}
+                    onSelectPreset={(key) =>
+                      updateProfile(activeProfile.id, (p) => ({ ...p, backgroundKey: key, backgroundUrl: null }))
+                    }
+                    onApplyCustomUrl={(url) =>
+                      updateProfile(activeProfile.id, (p) => ({ ...p, backgroundUrl: url }))
+                    }
+                  />
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 5. LAYOUT (Nav Style + Cards + Continue Watching + Collections + Home Row Order) */}
+          {section === "layout" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                  {strings.secLayout}
+                </h2>
+
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>{strings.navStyleLabel}</div>
+                  <div className="q-pill-row">
+                    {(
+                      [
+                        ["SIDEBAR_LEFT", strings.navLeft],
+                        ["SIDEBAR_COLLAPSED", strings.navAutoHide],
+                        ["TOP_BAR", strings.navTopBar],
+                      ] as [NavigationStyle, string][]
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        className={`q-pill ${state.navigationStyle === id ? "active" : ""}`}
+                        onClick={() =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            navigationStyle: id,
+                            sidebarAutoHide: id === "SIDEBAR_COLLAPSED",
+                          }))
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {(
+                    [
+                      [strings.showHeroLabel, state.homePrefs.showHeroBanner, (v: boolean) => ({ showHeroBanner: v })],
+                      [strings.showContinueLabel, state.homePrefs.showContinueWatching, (v: boolean) => ({ showContinueWatching: v })],
+                      [strings.showRatingsLabel, state.homePrefs.showPosterRatings, (v: boolean) => ({ showPosterRatings: v })],
+                      [strings.showLabelsLabel, state.homePrefs.showPosterLabels, (v: boolean) => ({ showPosterLabels: v })],
+                    ] as [string, boolean, (v: boolean) => Partial<DesktopState["homePrefs"]>][]
+                  ).map(([label, val, patcher]) => (
+                    <div key={label} style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                      <span style={{ fontSize: 13.5 }}>{label}</span>
+                      <Toggle
+                        checked={val}
+                        onChange={(next) =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            homePrefs: { ...prev.homePrefs, ...patcher(next) },
+                          }))
+                        }
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Card Size / Shape / Corner */}
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{strings.cardSizeLabel}</div>
+                    <div className="q-pill-row">
+                      {(
+                        [
+                          ["compact", strings.cardCompact],
+                          ["standard", strings.cardStandard],
+                          ["large", strings.cardLarge],
+                          ["xlarge", strings.cardXLarge],
+                        ] as [CardSizePreset, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          className={`q-pill ${state.homePrefs.cardSize === id ? "active" : ""}`}
+                          onClick={() =>
+                            onUpdateState((prev) => ({ ...prev, homePrefs: { ...prev.homePrefs, cardSize: id } }))
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{strings.cardShapeLabel}</div>
+                    <div className="q-pill-row">
+                      {(
+                        [
+                          ["portrait", strings.shapePortrait],
+                          ["landscape", strings.shapeLandscape],
+                          ["square", strings.shapeSquare],
+                        ] as [CardShapePreset, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          className={`q-pill ${state.homePrefs.cardShape === id ? "active" : ""}`}
+                          onClick={() =>
+                            onUpdateState((prev) => ({ ...prev, homePrefs: { ...prev.homePrefs, cardShape: id } }))
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{strings.cardCornerLabel}</div>
+                    <div className="q-pill-row">
+                      {(
+                        [
+                          ["sharp", strings.cornerSharp],
+                          ["rounded", strings.cornerRounded],
+                          ["extra_rounded", strings.cornerExtraRounded],
+                        ] as [CardCornerPreset, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          className={`q-pill ${state.homePrefs.cardCorner === id ? "active" : ""}`}
+                          onClick={() =>
+                            onUpdateState((prev) => ({ ...prev, homePrefs: { ...prev.homePrefs, cardCorner: id } }))
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{strings.cwSortLabel}</div>
+                    <div className="q-pill-row">
+                      {(
+                        [
+                          ["recent", strings.cwSortRecent],
+                          ["progress_desc", strings.cwSortProgress],
+                          ["title_az", strings.cwSortTitle],
+                        ] as [ContinueWatchingSort, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          className={`q-pill ${state.homePrefs.continueWatchingSort === id ? "active" : ""}`}
+                          onClick={() =>
+                            onUpdateState((prev) => ({
+                              ...prev,
+                              homePrefs: { ...prev.homePrefs, continueWatchingSort: id },
+                            }))
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{strings.cwActionLabel}</div>
+                    <div className="q-pill-row">
+                      {(
+                        [
+                          ["open_details", strings.cwActionDetails],
+                          ["resume_direct", strings.cwActionResume],
+                        ] as [ContinueWatchingAction, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          className={`q-pill ${state.homePrefs.continueWatchingAction === id ? "active" : ""}`}
+                          onClick={() =>
+                            onUpdateState((prev) => ({
+                              ...prev,
+                              homePrefs: { ...prev.homePrefs, continueWatchingAction: id },
+                            }))
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* COLLECTIONS MANAGER (v1.10.0) */}
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Folder size={18} color="var(--q-focus-ring)" />
+                  <h3 className="q-serif-title" style={{ fontSize: 18 }}>
+                    {strings.collectionsTitle}
+                  </h3>
+                </div>
+                <p style={{ margin: 0, fontSize: 13, color: "var(--q-text-muted)" }}>{strings.collectionsDesc}</p>
+                <div style={{ display: "flex", gap: 10 }}>
+                  <input
+                    className="q-input"
+                    value={newColName}
+                    onChange={(e) => setNewColName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") createCollection();
+                    }}
+                    placeholder={strings.newCollectionPlaceholder}
+                  />
+                  <button className="q-btn primary" onClick={createCollection}>
+                    <Plus size={15} />
+                    <span>{strings.createCollectionBtn}</span>
+                  </button>
+                </div>
+
+                {state.collections.map((col) => (
+                  <div
+                    key={col.id}
+                    style={{
+                      padding: "12px 14px",
+                      borderRadius: 14,
+                      background: "rgba(255,255,255,0.04)",
+                      border: "1px solid var(--q-border)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                      <div style={{ fontWeight: 700, fontSize: 14 }}>
+                        {col.name}{" "}
+                        {col.pinned && (
+                          <span className="q-badge-plugin" style={{ marginInlineStart: 8 }}>
+                            {strings.pinnedLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          className="q-btn"
+                          style={{ padding: "5px 10px", fontSize: 12 }}
+                          onClick={() =>
+                            onUpdateState((prev) => ({
+                              ...prev,
+                              collections: prev.collections.map((c) =>
+                                c.id === col.id ? { ...c, pinned: !c.pinned } : c
+                              ),
+                            }))
+                          }
+                        >
+                          <Pin size={13} />
+                          <span>{col.pinned ? strings.unpinBtn : strings.pinBtn}</span>
+                        </button>
+                        <button
+                          className="q-btn danger"
+                          style={{ padding: "5px 8px" }}
+                          onClick={() =>
+                            onUpdateState((prev) => ({
+                              ...prev,
+                              collections: prev.collections.filter((c) => c.id !== col.id),
+                            }))
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {col.folders.length > 0 && (
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        {col.folders.map((f) => (
+                          <span
+                            key={f.id}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "4px 10px",
+                              borderRadius: 999,
+                              background: "rgba(0,0,0,0.35)",
+                              border: "1px solid var(--q-border)",
+                              fontSize: 12,
+                            }}
+                          >
+                            {f.title}
+                            <button
+                              onClick={() =>
+                                onUpdateState((prev) => ({
+                                  ...prev,
+                                  collections: prev.collections.map((c) =>
+                                    c.id === col.id
+                                      ? { ...c, folders: c.folders.filter((x) => x.id !== f.id) }
+                                      : c
+                                  ),
+                                }))
+                              }
+                              style={{ color: "#fca5a5", fontWeight: 700 }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {allCatalogEntries.length > 0 && (
+                      <select
+                        className="q-input"
+                        style={{ maxWidth: 340 }}
+                        value=""
+                        onChange={(e) => {
+                          const catKey = e.target.value;
+                          if (!catKey) return;
+                          const cat = allCatalogEntries.find((x) => x.key === catKey);
+                          if (!cat) return;
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            collections: prev.collections.map((c) =>
+                              c.id === col.id
+                                ? {
+                                    ...c,
+                                    folders: [
+                                      ...c.folders,
+                                      {
+                                        id: `fld_${Date.now().toString(36)}`,
+                                        title: cat.label,
+                                        source: "CATALOG",
+                                        sourceId: cat.key,
+                                      },
+                                    ],
+                                  }
+                                : c
+                            ),
+                          }));
+                        }}
+                      >
+                        <option value="">+ {strings.addFolderBtn}…</option>
+                        {allCatalogEntries.map((c) => (
+                          <option key={c.key} value={c.key} style={{ background: "#0b0d14", color: "#fff" }}>
+                            {c.label} ({c.addonName})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                ))}
+              </section>
+
+              {/* HOME ROW ORDER (v1.9.0+) */}
+              {allOrderableRowKeys.length > 1 && (
+                <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                    <div>
+                      <h3 className="q-serif-title" style={{ fontSize: 18 }}>
+                        {strings.homeRowOrderTitle}
+                      </h3>
+                      <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--q-text-muted)" }}>
+                        {strings.homeRowOrderDesc}
+                      </p>
+                    </div>
+                    <button
+                      className="q-btn"
+                      onClick={() => onUpdateState((prev) => ({ ...prev, homeRowOrder: [] }))}
+                    >
+                      {strings.resetOrderBtn}
+                    </button>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 260, overflowY: "auto" }}>
+                    {allOrderableRowKeys.map((r, idx) => (
+                      <div
+                        key={r.key}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "8px 12px",
+                          borderRadius: 10,
+                          background: "rgba(255,255,255,0.03)",
+                        }}
+                      >
+                        <span style={{ fontSize: 13 }}>{r.label}</span>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button className="q-btn" style={{ padding: "4px 7px" }} onClick={() => moveHomeRow(idx, -1)}>
+                            <ArrowUp size={13} />
+                          </button>
+                          <button className="q-btn" style={{ padding: "4px 7px" }} onClick={() => moveHomeRow(idx, 1)}>
+                            <ArrowDown size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {/* 6. PLAYBACK & SUBTITLES */}
+          {section === "playback" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                  {strings.secPlayback}
+                </h2>
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>{strings.preferredPlayerLabel}</div>
+                  <div className="q-pill-row">
+                    <button
+                      className={`q-pill ${state.playbackPrefs.preferredPlayer === "builtin" ? "active" : ""}`}
+                      onClick={() =>
+                        onUpdateState((prev) => ({
+                          ...prev,
+                          playbackPrefs: { ...prev.playbackPrefs, preferredPlayer: "builtin" },
+                        }))
+                      }
+                    >
+                      {strings.playerBuiltin}
+                    </button>
+                    <button
+                      className={`q-pill ${state.playbackPrefs.preferredPlayer === "external" ? "active" : ""}`}
+                      onClick={() =>
+                        onUpdateState((prev) => ({
+                          ...prev,
+                          playbackPrefs: { ...prev.playbackPrefs, preferredPlayer: "external" },
+                        }))
+                      }
+                    >
+                      {strings.playerExternal}
+                    </button>
+                  </div>
+                </div>
+
+                {state.playbackPrefs.preferredPlayer === "external" && (
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>{strings.customPlayerPathLabel}</div>
+                    <input
+                      className="q-input"
+                      value={state.playbackPrefs.customExternalPlayerPath}
+                      onChange={(e) =>
+                        onUpdateState((prev) => ({
+                          ...prev,
+                          playbackPrefs: { ...prev.playbackPrefs, customExternalPlayerPath: e.target.value },
+                        }))
+                      }
+                      placeholder={strings.customPlayerPathPlaceholder}
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>{strings.skipStepLabel}</div>
+                  <div className="q-pill-row">
+                    {[5, 10, 15, 30].map((sec) => (
+                      <button
+                        key={sec}
+                        className={`q-pill ${state.playbackPrefs.skipStepSec === sec ? "active" : ""}`}
+                        onClick={() =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            playbackPrefs: { ...prev.playbackPrefs, skipStepSec: sec },
+                          }))
+                        }
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>{strings.defaultSpeedLabel}</div>
+                  <div className="q-pill-row">
+                    {[0.75, 1, 1.25, 1.5, 2].map((spd) => (
+                      <button
+                        key={spd}
+                        className={`q-pill ${state.playbackPrefs.defaultSpeed === spd ? "active" : ""}`}
+                        onClick={() =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            playbackPrefs: { ...prev.playbackPrefs, defaultSpeed: spd },
+                          }))
+                        }
+                      >
+                        {spd}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                  <span style={{ fontSize: 13.5 }}>{strings.autoNextEpLabel}</span>
+                  <Toggle
+                    checked={state.playbackPrefs.autoPlayNextEpisode}
+                    onChange={(v) =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        playbackPrefs: { ...prev.playbackPrefs, autoPlayNextEpisode: v },
+                      }))
+                    }
+                  />
+                </div>
+              </section>
+
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                <h3 className="q-serif-title" style={{ fontSize: 18 }}>
+                  {strings.secSubtitles}
+                </h3>
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{strings.prefSubLangLabel}</div>
+                  <div className="q-pill-row">
+                    {(
+                      [
+                        ["ar", "العربية"],
+                        ["en", "English"],
+                        ["off", strings.subtitlesOff],
+                      ] as const
+                    ).map(([code, label]) => (
+                      <button
+                        key={code}
+                        className={`q-pill ${state.subtitlePrefs.preferredLang === code ? "active" : ""}`}
+                        onClick={() =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            subtitlePrefs: { ...prev.subtitlePrefs, preferredLang: code },
+                          }))
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>
+                    {strings.subtitlesSizeLabel}: {state.subtitlePrefs.sizePx}px
+                  </div>
+                  <div className="q-pill-row">
+                    {[22, 26, 28, 34, 40].map((px) => (
+                      <button
+                        key={px}
+                        className={`q-pill ${state.subtitlePrefs.sizePx === px ? "active" : ""}`}
+                        onClick={() =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            subtitlePrefs: { ...prev.subtitlePrefs, sizePx: px },
+                          }))
+                        }
+                      >
+                        {px}px
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 6 }}>{strings.subtitlesBgLabel}</div>
+                  <div className="q-pill-row">
+                    {(
+                      [
+                        ["box", strings.subtitlesBgBox],
+                        ["shadow", strings.subtitlesBgShadow],
+                        ["none", strings.subtitlesBgNone],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        className={`q-pill ${state.subtitlePrefs.backgroundStyle === id ? "active" : ""}`}
+                        onClick={() =>
+                          onUpdateState((prev) => ({
+                            ...prev,
+                            subtitlePrefs: { ...prev.subtitlePrefs, backgroundStyle: id },
+                          }))
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 7. INTEGRATIONS */}
+          {section === "integrations" && (
+            <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.secIntegrations}
+              </h2>
+              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.65, color: "var(--q-text-muted)" }}>
+                {strings.syncIsolationNote}
+              </p>
+              <div style={{ fontSize: 13, color: "#cbd5e1", lineHeight: 1.7 }}>
+                • Synced Stremio Addons: <strong>{state.addons.length}</strong>
+                <br />
+                • Synced Plugin Repositories: <strong>{state.pluginRepos.length}</strong>
+                <br />
+                • Synced Collections: <strong>{state.collections.length}</strong>
+                <br />
+                • Detected External Player: <strong>{runtime.detectedExternalPlayer ?? "None"}</strong>
+              </div>
+            </section>
+          )}
+
+          {/* 8. ADVANCED */}
+          {section === "advanced" && (
+            <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.secAdvanced}
+              </h2>
+              <div
+                style={{
+                  padding: "12px 14px",
+                  borderRadius: 12,
+                  background: safeMode.safeModeActive ? "rgba(251,191,36,0.12)" : "rgba(255,255,255,0.04)",
+                  border: safeMode.safeModeActive ? "1px solid rgba(251,191,36,0.4)" : "1px solid var(--q-border)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13.5 }}>
+                  <ShieldAlert size={17} color={safeMode.safeModeActive ? "#fbbf24" : "var(--q-text-muted)"} />
+                  <span>
+                    Safe Mode: <strong>{safeMode.safeModeActive ? "ACTIVE" : "Off"}</strong>
+                  </span>
+                </div>
+                {safeMode.safeModeActive && (
+                  <button className="q-btn primary" onClick={onRestartNormally}>
+                    {strings.restartNormallyBtn}
+                  </button>
+                )}
+              </div>
+
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  className="q-btn danger"
+                  onClick={() => onUpdateState((prev) => ({ ...prev, sourceMemory: [] }))}
+                >
+                  <Trash2 size={14} />
+                  <span>Clear Source Memory ({state.sourceMemory.length})</span>
+                </button>
+                <button
+                  className="q-btn danger"
+                  onClick={() =>
+                    onUpdateState((prev) => ({
+                      ...prev,
+                      progress: prev.progress.filter((pr) => pr.profileId !== activeProfile.id),
+                    }))
+                  }
+                >
+                  <Trash2 size={14} />
+                  <span>{strings.clearHistoryBtn}</span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* 9. ABOUT & DIAGNOSTIC REPORT (v1.12.0) */}
+          {section === "about" && (
+            <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.aboutTitle}
+              </h2>
+              <div style={{ fontSize: 13.5, lineHeight: 1.8, color: "#cbd5e1" }}>
+                <div>
+                  <strong>Version:</strong> v{runtime.appVersion} (Quern v1.12.0 parity)
+                </div>
+                <div>
+                  <strong>Platform:</strong> {runtime.platform}
+                </div>
+                <div>
+                  <strong>Sync Section:</strong> <code>{runtime.syncSection}</code>
+                </div>
+                <div>
+                  <strong>Data Directory:</strong> <code>{runtime.dataDir}</code>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button className="q-btn primary" onClick={() => void openDiagnostics()}>
+                  <FileText size={15} />
+                  <span>{strings.diagnosticReportBtn}</span>
+                </button>
+                <button className="q-btn" onClick={() => setShowLicenses(true)}>
+                  <Info size={15} />
+                  <span>{strings.licensesBtn}</span>
+                </button>
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+
+      {/* Avatar Picker Modal */}
+      {avatarTarget && (
+        <div className="q-modal-backdrop" onClick={() => setAvatarTargetId(null)}>
+          <div className="q-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <h3 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.choosePicture} · {avatarTarget.name}
+              </h3>
+              <button className="q-btn" onClick={() => setAvatarTargetId(null)}>
+                {strings.doneBtn}
+              </button>
+            </div>
+            <ProfileAvatarPicker
+              profile={avatarTarget}
+              strings={strings}
+              onSelectAvatar={(key) =>
+                updateProfile(avatarTarget.id, (p) => ({ ...p, avatarKey: key, avatarUrl: null }))
+              }
+              onSelectMonogram={(tintHex) =>
+                updateProfile(avatarTarget.id, (p) => ({
+                  ...p,
+                  avatarKey: null,
+                  avatarUrl: null,
+                  avatarColorHex: tintHex,
+                }))
+              }
+              onApplyCustomUrl={(url) =>
+                updateProfile(avatarTarget.id, (p) => ({ ...p, avatarUrl: url }))
+              }
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Background Picker Modal */}
+      {bgTarget && (
+        <div className="q-modal-backdrop" onClick={() => setBgTargetId(null)}>
+          <div className="q-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <h3 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.chooseBackground} · {bgTarget.name}
+              </h3>
+              <button className="q-btn" onClick={() => setBgTargetId(null)}>
+                {strings.doneBtn}
+              </button>
+            </div>
+            <ProfileBackgroundPicker
+              selectedKey={bgTarget.backgroundKey}
+              customUrl={bgTarget.backgroundUrl}
+              strings={strings}
+              onSelectPreset={(key) =>
+                updateProfile(bgTarget.id, (p) => ({ ...p, backgroundKey: key, backgroundUrl: null }))
+              }
+              onApplyCustomUrl={(url) => updateProfile(bgTarget.id, (p) => ({ ...p, backgroundUrl: url }))}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Diagnostic Report Modal (v1.12.0) */}
+      {diagText !== null && (
+        <div className="q-modal-backdrop" onClick={() => setDiagText(null)}>
+          <div className="q-modal" style={{ width: "min(760px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.diagnosticReportTitle}
+              </h3>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="q-btn primary" onClick={() => void copyDiagnostics()}>
+                  <Copy size={14} />
+                  <span>{diagCopied ? strings.copiedLabel : strings.copyReportBtn}</span>
+                </button>
+                <button className="q-btn" onClick={() => setDiagText(null)}>
+                  {strings.closeBtn}
+                </button>
+              </div>
+            </div>
+            <pre
+              style={{
+                margin: 0,
+                padding: 14,
+                borderRadius: 12,
+                background: "rgba(0,0,0,0.55)",
+                border: "1px solid var(--q-border)",
+                fontSize: 12,
+                lineHeight: 1.55,
+                color: "#e2e8f0",
+                maxHeight: 420,
+                overflow: "auto",
+                userSelect: "text",
+                whiteSpace: "pre-wrap",
+              }}
+            >
+              {diagText}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* Licenses Modal */}
+      {showLicenses && (
+        <div className="q-modal-backdrop" onClick={() => setShowLicenses(false)}>
+          <div className="q-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 className="q-serif-title" style={{ fontSize: 20 }}>
+                {strings.licensesBtn}
+              </h3>
+              <button className="q-btn" onClick={() => setShowLicenses(false)}>
+                {strings.closeBtn}
+              </button>
+            </div>
+            <pre style={{ margin: 0, fontSize: 12.5, lineHeight: 1.65, color: "#cbd5e1", whiteSpace: "pre-wrap" }}>
+              {LICENSES_TEXT}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

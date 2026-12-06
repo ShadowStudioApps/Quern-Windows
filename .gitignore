@@ -1,0 +1,44 @@
+# Dependencies & frontend build output
+node_modules/
+dist/
+dist-ssr/
+
+# Rust / Tauri build output and generated schemas
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Bundled mpv binaries (~121 MB; exceeds GitHub 100 MB limit)
+# Keep README.md and LICENSE-NOTICE.md tracked in this folder.
+src-tauri/resources/mpv/*.exe
+src-tauri/resources/mpv/*.dll
+
+# Logs & local environment / secrets
+*.log
+npm-debug.log*
+.env
+.env.*
+local.properties
+
+# Code-signing material & keys
+*.pfx
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.cer
+*.crt
+*.spc
+*.pvk
+
+# Local helper scripts (force-add intentional scripts later)
+*.ps1
+
+# OS & editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json

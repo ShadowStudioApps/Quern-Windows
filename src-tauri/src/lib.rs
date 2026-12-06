@@ -1,0 +1,1027 @@
+mod account;
+mod addons;
+mod crypto;
+mod mpv_player;
+mod plugins;
+mod stability;
+
+use account::{
+    clear_session, load_session, pull_account_sections, sign_in_email_password, PublicAccountState,
+};
+use addons::{
+    fetch_and_parse_subtitle, fetch_home_rows, fetch_manifest_with_client, fetch_meta_detail,
+    fetch_streams_for_item, fetch_subtitles_for_item, looks_like_subtitle_addon, parse_srt_or_vtt,
+    search_addons, CatalogRow, InstalledAddon, MediaDetail, MediaItem, StreamSource, SubtitleCue,
+    SubtitleTrack,
+};
+use mpv_player::{
+    find_bundled_mpv, poll_mpv_state, run_ipc_command, start_mpv, stop_mpv, sync_window_bounds,
+    MpvStateSnapshot,
+};
+use plugins::{
+    execute_plugin_fetch, fetch_and_validate_repo_manifest, fetch_plugin_script,
+    PluginFetchResponse, PluginRepository,
+};
+use stability::{
+    build_diagnostic_report as build_diag_text, consume_crash_recovery as consume_recovery_file,
+    mark_home_stable as mark_home_stable_file, on_app_launch,
+    prepare_normal_restart as prepare_restart_file, read_safe_mode, record_crash as record_crash_file,
+    record_metric as record_metric_file, save_crash_recovery as save_recovery_file,
+    CrashRecoverySnapshot, SafeModeState,
+};
+use serde_json::json;
+use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
+use futures::future::join_all;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub id: String,
+    pub name: String,
+    pub avatar_color_hex: u64,
+    #[serde(default)]
+    pub avatar_key: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub background_key: Option<String>,
+    #[serde(default)]
+    pub background_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteItem {
+    pub profile_id: String,
+    pub content_id: String,
+    pub title: String,
+    pub media_type: String,
+    #[serde(default)]
+    pub poster_url: Option<String>,
+    #[serde(default)]
+    pub backdrop_url: Option<String>,
+    #[serde(default)]
+    pub year: Option<String>,
+    #[serde(default)]
+    pub rating: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchProgressItem {
+    pub profile_id: String,
+    pub content_id: String,
+    pub title: String,
+    pub media_type: String,
+    #[serde(default)]
+    pub poster_url: Option<String>,
+    #[serde(default)]
+    pub backdrop_url: Option<String>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub episode_id: Option<String>,
+    #[serde(default)]
+    pub episode_label: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitlePreferences {
+    #[serde(default = "default_sub_lang")]
+    pub preferred_lang: String, // "ar" | "en" | "off"
+    #[serde(default = "default_sub_size")]
+    pub size_px: u32, // 20..44
+    #[serde(default = "default_sub_color")]
+    pub color: String, // "#ffffff" | "#fde047" | "#67e8f9"
+    #[serde(default = "default_sub_bg")]
+    pub background_style: String, // "shadow" | "box" | "none"
+    #[serde(default = "default_sub_bottom")]
+    pub bottom_offset_px: u32, // 48..140
+}
+
+fn default_sub_lang() -> String { "ar".to_string() }
+fn default_sub_size() -> u32 { 28 }
+fn default_sub_color() -> String { "#ffffff".to_string() }
+fn default_sub_bg() -> String { "box".to_string() }
+fn default_sub_bottom() -> u32 { 72 }
+
+impl Default for SubtitlePreferences {
+    fn default() -> Self {
+        Self {
+            preferred_lang: default_sub_lang(),
+            size_px: default_sub_size(),
+            color: default_sub_color(),
+            background_style: default_sub_bg(),
+            bottom_offset_px: default_sub_bottom(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackPreferences {
+    #[serde(default = "default_skip_sec")]
+    pub skip_step_sec: u32, // 5 | 10 | 15 | 30
+    #[serde(default = "default_true")]
+    pub auto_play_next_episode: bool,
+    #[serde(default = "default_playback_speed")]
+    pub default_speed: f64,
+    #[serde(default = "default_player_mode")]
+    pub preferred_player: String, // "builtin" | "external"
+    #[serde(default)]
+    pub custom_external_player_path: String,
+}
+
+fn default_skip_sec() -> u32 { 10 }
+fn default_true() -> bool { true }
+fn default_playback_speed() -> f64 { 1.0 }
+fn default_player_mode() -> String { "builtin".to_string() }
+fn default_card_size() -> String { "standard".to_string() }
+
+impl Default for PlaybackPreferences {
+    fn default() -> Self {
+        Self {
+            skip_step_sec: default_skip_sec(),
+            auto_play_next_episode: true,
+            default_speed: 1.0,
+            preferred_player: default_player_mode(),
+            custom_external_player_path: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionFolder {
+    pub id: String,
+    pub title: String,
+    pub source: String, // "DISCOVER" | "CATALOG" | "LIST"
+    pub source_id: String,
+    #[serde(default)]
+    pub discover_by: Option<String>,
+    #[serde(default)]
+    pub media_type: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeCollection {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub folders: Vec<CollectionFolder>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceMemoryEntry {
+    pub key: String, // "<mediaType>:<contentId>"
+    pub addon_id: String,
+    pub quality_badge: Option<String>,
+    pub last_title: String,
+    pub updated_at: u64,
+}
+
+fn default_card_shape() -> String { "portrait".to_string() }
+fn default_card_corner() -> String { "rounded".to_string() }
+fn default_cw_sort() -> String { "recent".to_string() }
+fn default_cw_action() -> String { "open_details".to_string() }
+fn default_theme() -> String { "ONYX".to_string() }
+fn default_nav_style() -> String { "SIDEBAR_LEFT".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomePreferences {
+    #[serde(default = "default_true")]
+    pub show_hero_banner: bool,
+    #[serde(default = "default_true")]
+    pub show_continue_watching: bool,
+    #[serde(default = "default_true")]
+    pub show_poster_ratings: bool,
+    #[serde(default = "default_true")]
+    pub show_poster_labels: bool,
+    #[serde(default = "default_card_size")]
+    pub card_size: String, // "compact" | "standard" | "large" | "xlarge"
+    #[serde(default = "default_card_shape")]
+    pub card_shape: String, // "portrait" | "landscape" | "square"
+    #[serde(default = "default_card_corner")]
+    pub card_corner: String, // "sharp" | "rounded" | "extra_rounded"
+    #[serde(default = "default_cw_sort")]
+    pub continue_watching_sort: String, // "recent" | "progress_desc" | "title_az"
+    #[serde(default = "default_cw_action")]
+    pub continue_watching_action: String, // "open_details" | "resume_direct"
+}
+
+impl Default for HomePreferences {
+    fn default() -> Self {
+        Self {
+            show_hero_banner: true,
+            show_continue_watching: true,
+            show_poster_ratings: true,
+            show_poster_labels: true,
+            card_size: default_card_size(),
+            card_shape: default_card_shape(),
+            card_corner: default_card_corner(),
+            continue_watching_sort: default_cw_sort(),
+            continue_watching_action: default_cw_action(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopState {
+    pub language: String,
+    pub ui_scale_percent: u32,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub amoled_pure_black: bool,
+    #[serde(default = "default_nav_style")]
+    pub navigation_style: String, // "SIDEBAR_LEFT" | "SIDEBAR_COLLAPSED" | "TOP_BAR"
+    #[serde(default)]
+    pub sidebar_auto_hide: bool,
+    pub active_profile_id: String,
+    pub profiles: Vec<UserProfile>,
+    #[serde(default)]
+    pub addons: Vec<InstalledAddon>,
+    #[serde(default)]
+    pub hidden_catalog_keys: Vec<String>,
+    #[serde(default)]
+    pub home_row_order: Vec<String>,
+    #[serde(default)]
+    pub collections: Vec<HomeCollection>,
+    #[serde(default = "default_true")]
+    pub plugins_enabled: bool,
+    #[serde(default)]
+    pub plugin_repos: Vec<PluginRepository>,
+    #[serde(default)]
+    pub favorites: Vec<FavoriteItem>,
+    #[serde(default)]
+    pub progress: Vec<WatchProgressItem>,
+    #[serde(default)]
+    pub source_memory: Vec<SourceMemoryEntry>,
+    #[serde(default)]
+    pub last_sync_at: u64,
+    #[serde(default)]
+    pub subtitle_prefs: SubtitlePreferences,
+    #[serde(default)]
+    pub playback_prefs: PlaybackPreferences,
+    #[serde(default)]
+    pub home_prefs: HomePreferences,
+}
+
+impl Default for DesktopState {
+    fn default() -> Self {
+        Self {
+            language: "en".to_string(),
+            ui_scale_percent: 100,
+            theme: default_theme(),
+            amoled_pure_black: false,
+            navigation_style: default_nav_style(),
+            sidebar_auto_hide: false,
+            active_profile_id: "main".to_string(),
+            profiles: vec![UserProfile {
+                id: "main".to_string(),
+                name: "User".to_string(),
+                avatar_color_hex: 0xFF4F46E5,
+                avatar_key: Some("astronaut".to_string()),
+                avatar_url: None,
+                background_key: Some("crystal_onyx".to_string()),
+                background_url: None,
+            }],
+            addons: Vec::new(),
+            hidden_catalog_keys: Vec::new(),
+            home_row_order: Vec::new(),
+            collections: Vec::new(),
+            plugins_enabled: true,
+            plugin_repos: Vec::new(),
+            favorites: Vec::new(),
+            progress: Vec::new(),
+            source_memory: Vec::new(),
+            last_sync_at: 0,
+            subtitle_prefs: SubtitlePreferences::default(),
+            playback_prefs: PlaybackPreferences::default(),
+            home_prefs: HomePreferences::default(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopRuntimeInfo {
+    pub app_version: String,
+    pub platform: String,
+    pub data_dir: String,
+    pub sync_section: String,
+    pub detected_external_player: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSyncResult {
+    pub account: PublicAccountState,
+    pub state: DesktopState,
+}
+
+fn state_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Quern")
+}
+
+fn state_file_path() -> PathBuf {
+    state_dir().join("desktop_state.json")
+}
+
+fn http_client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(14))
+        .user_agent("QuernWindows/1.12.0")
+        .build()
+        .expect("HTTP client")
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn read_state_from_disk() -> DesktopState {
+    let path = state_file_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(mut parsed) = serde_json::from_str::<DesktopState>(&raw) {
+            if parsed.profiles.is_empty() {
+                parsed.profiles = DesktopState::default().profiles;
+            }
+            if !parsed.profiles.iter().any(|p| p.id == parsed.active_profile_id) {
+                parsed.active_profile_id = parsed.profiles[0].id.clone();
+            }
+            // Auto-migrate legacy addons saved before supports_subtitles existed
+            for addon in &mut parsed.addons {
+                if !addon.supports_subtitles && looks_like_subtitle_addon(addon) {
+                    addon.supports_subtitles = true;
+                }
+            }
+            return parsed;
+        }
+    }
+    DesktopState::default()
+}
+
+fn write_state_to_disk(state: &DesktopState) -> Result<(), String> {
+    let dir = state_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    let path = state_file_path();
+    let tmp = dir.join("desktop_state.json.tmp");
+    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    fs::write(&tmp, json).map_err(|e| format!("Failed to write temp state: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Failed to commit state: {e}"))?;
+    Ok(())
+}
+
+fn find_external_player() -> Option<(String, String)> {
+    let candidates = [
+        ("mpv", "mpv.exe"),
+        ("mpv", r"C:\Program Files\mpv\mpv.exe"),
+        ("mpv", r"C:\mpv\mpv.exe"),
+        ("VLC", r"C:\Program Files\VideoLAN\VLC\vlc.exe"),
+        ("VLC", r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe"),
+        ("PotPlayer", r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"),
+    ];
+    for (label, path) in candidates {
+        if path == "mpv.exe" {
+            if Command::new("where").arg("mpv").output().map(|o| o.status.success()).unwrap_or(false) {
+                return Some((label.to_string(), "mpv".to_string()));
+            }
+        } else if PathBuf::from(path).is_file() {
+            return Some((label.to_string(), path.to_string()));
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn load_desktop_state() -> DesktopState {
+    read_state_from_disk()
+}
+
+#[tauri::command]
+fn save_desktop_state(state: DesktopState) -> Result<(), String> {
+    write_state_to_disk(&state)
+}
+
+#[tauri::command]
+fn get_runtime_info(app: AppHandle) -> DesktopRuntimeInfo {
+    let bundled_mpv = find_bundled_mpv(Some(&app));
+    DesktopRuntimeInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH),
+        data_dir: state_dir().to_string_lossy().to_string(),
+        sync_section: "settings_desktop".to_string(),
+        detected_external_player: find_external_player()
+            .map(|(label, _)| label)
+            .or_else(|| bundled_mpv.map(|_| "mpv (Bundled)".to_string())),
+    }
+}
+
+#[tauri::command]
+fn get_account_state() -> PublicAccountState {
+    let state = read_state_from_disk();
+    if let Some(session) = load_session(&state_dir()) {
+        PublicAccountState {
+            is_signed_in: true,
+            email: session.email,
+            user_id: session.user_id,
+            last_sync_at: state.last_sync_at,
+            synced_addons_count: state.addons.len(),
+            synced_profiles_count: state.profiles.len(),
+        }
+    } else {
+        PublicAccountState::default()
+    }
+}
+
+fn apply_pulled_account_data(state: &mut DesktopState, pulled: account::PulledAccountData) {
+    if let Some(addons) = pulled.addons {
+        state.addons = addons;
+    }
+    if let Some(hidden) = pulled.hidden_catalog_keys {
+        state.hidden_catalog_keys = hidden;
+    }
+    if let Some(order) = pulled.home_row_order {
+        state.home_row_order = order;
+    }
+    if let Some(profiles) = pulled.profiles {
+        state.profiles = profiles;
+        if !state.profiles.iter().any(|p| p.id == state.active_profile_id) {
+            state.active_profile_id = state.profiles[0].id.clone();
+        }
+    }
+    if let Some(favs) = pulled.favorites {
+        state.favorites = favs;
+    }
+    if let Some(prog) = pulled.progress {
+        state.progress = prog;
+    }
+    if let Some(cols) = pulled.collections {
+        state.collections = cols;
+    }
+    if let Some(repos) = pulled.plugin_repos {
+        state.plugin_repos = repos;
+    }
+    if let Some(theme) = pulled.shared_theme {
+        state.theme = theme;
+    }
+    state.last_sync_at = now_ms();
+}
+
+#[tauri::command]
+async fn account_sign_in(email: String, password: String) -> Result<AccountSyncResult, String> {
+    let dir = state_dir();
+    let client = http_client();
+    let session = sign_in_email_password(&client, &dir, email, password).await?;
+    let pulled = pull_account_sections(&client, &dir).await?;
+
+    let mut state = read_state_from_disk();
+    apply_pulled_account_data(&mut state, pulled);
+    write_state_to_disk(&state)?;
+
+    Ok(AccountSyncResult {
+        account: PublicAccountState {
+            is_signed_in: true,
+            email: session.email,
+            user_id: session.user_id,
+            last_sync_at: state.last_sync_at,
+            synced_addons_count: state.addons.len(),
+            synced_profiles_count: state.profiles.len(),
+        },
+        state,
+    })
+}
+
+#[tauri::command]
+async fn account_sync_now() -> Result<AccountSyncResult, String> {
+    let dir = state_dir();
+    let session = load_session(&dir).ok_or("Not signed in")?;
+    let client = http_client();
+    let pulled = pull_account_sections(&client, &dir).await?;
+
+    let mut state = read_state_from_disk();
+    apply_pulled_account_data(&mut state, pulled);
+    write_state_to_disk(&state)?;
+
+    Ok(AccountSyncResult {
+        account: PublicAccountState {
+            is_signed_in: true,
+            email: session.email,
+            user_id: session.user_id,
+            last_sync_at: state.last_sync_at,
+            synced_addons_count: state.addons.len(),
+            synced_profiles_count: state.profiles.len(),
+        },
+        state,
+    })
+}
+
+#[tauri::command]
+fn account_sign_out() -> Result<AccountSyncResult, String> {
+    clear_session(&state_dir());
+    // Clear synced plugin repos & account-tied data per v1.11.0 spec
+    let mut state = read_state_from_disk();
+    state.plugin_repos.clear();
+    state.last_sync_at = 0;
+    write_state_to_disk(&state)?;
+    Ok(AccountSyncResult {
+        account: PublicAccountState::default(),
+        state,
+    })
+}
+
+#[tauri::command]
+async fn install_addon_url(manifest_url: String) -> Result<DesktopState, String> {
+    let client = http_client();
+    let mut addon = fetch_manifest_with_client(&client, &manifest_url).await?;
+    let mut state = read_state_from_disk();
+    if let Some(existing) = state.addons.iter_mut().find(|a| a.manifest_url == addon.manifest_url) {
+        addon.enabled = existing.enabled;
+        addon.priority = existing.priority;
+        *existing = addon;
+    } else {
+        addon.priority = state.addons.len();
+        state.addons.push(addon);
+    }
+    write_state_to_disk(&state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+async fn refresh_all_addons() -> Result<DesktopState, String> {
+    let client = http_client();
+    let mut state = read_state_from_disk();
+    let futs = state.addons.iter().map(|existing| {
+        let c = client.clone();
+        let ex = existing.clone();
+        async move {
+            match fetch_manifest_with_client(&c, &ex.manifest_url).await {
+                Ok(mut updated) => {
+                    updated.enabled = ex.enabled;
+                    updated.priority = ex.priority;
+                    updated
+                }
+                Err(_) => ex,
+            }
+        }
+    });
+    state.addons = join_all(futs).await;
+    write_state_to_disk(&state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+async fn fetch_home_catalogs() -> Result<Vec<CatalogRow>, String> {
+    let state = read_state_from_disk();
+    let hidden: HashSet<String> = state.hidden_catalog_keys.into_iter().collect();
+    let client = http_client();
+    Ok(fetch_home_rows(&client, &state.addons, &hidden).await)
+}
+
+#[tauri::command]
+async fn search_all_addons(query: String) -> Result<Vec<MediaItem>, String> {
+    let state = read_state_from_disk();
+    let client = http_client();
+    Ok(search_addons(&client, &state.addons, &query).await)
+}
+
+#[tauri::command]
+async fn get_media_detail(media_type: String, id: String) -> Result<MediaDetail, String> {
+    let state = read_state_from_disk();
+    let client = http_client();
+    fetch_meta_detail(&client, &state.addons, &media_type, &id).await
+}
+
+#[tauri::command]
+async fn get_media_streams(media_type: String, stream_id: String) -> Result<Vec<StreamSource>, String> {
+    let state = read_state_from_disk();
+    let client = http_client();
+    Ok(fetch_streams_for_item(&client, &state.addons, &media_type, &stream_id).await)
+}
+
+#[tauri::command]
+async fn get_media_subtitles(media_type: String, stream_id: String) -> Result<Vec<SubtitleTrack>, String> {
+    let state = read_state_from_disk();
+    let client = http_client();
+    Ok(fetch_subtitles_for_item(
+        &client,
+        &state.addons,
+        &media_type,
+        &stream_id,
+        &state.subtitle_prefs.preferred_lang,
+    )
+    .await)
+}
+
+#[tauri::command]
+async fn load_subtitle_cues(url: String) -> Result<Vec<SubtitleCue>, String> {
+    let client = http_client();
+    fetch_and_parse_subtitle(&client, &url).await
+}
+
+#[tauri::command]
+fn parse_local_subtitle(content: String) -> Vec<SubtitleCue> {
+    parse_srt_or_vtt(&content)
+}
+
+#[tauri::command]
+fn mpv_is_available(app: AppHandle) -> bool {
+    find_bundled_mpv(Some(&app)).is_some()
+}
+
+#[tauri::command]
+fn mpv_play(
+    app: AppHandle,
+    window: WebviewWindow,
+    url: String,
+    start_sec: f64,
+    speed: f64,
+    volume: f64,
+) -> Result<(), String> {
+    start_mpv(&app, &window, url, start_sec, speed, volume)
+}
+
+#[tauri::command]
+fn mpv_stop() {
+    stop_mpv();
+}
+
+#[tauri::command]
+fn mpv_get_state() -> MpvStateSnapshot {
+    poll_mpv_state()
+}
+
+#[tauri::command]
+fn mpv_set_pause(paused: bool) -> Result<(), String> {
+    run_ipc_command(json!(["set_property", "pause", paused])).map(|_| ())
+}
+
+#[tauri::command]
+fn mpv_seek(seconds: f64, relative: bool) -> Result<(), String> {
+    let mode = if relative { "relative" } else { "absolute" };
+    run_ipc_command(json!(["seek", seconds, mode])).map(|_| ())
+}
+
+#[tauri::command]
+fn mpv_set_volume(volume: f64, muted: bool) -> Result<(), String> {
+    let _ = run_ipc_command(json!(["set_property", "volume", volume.clamp(0.0, 100.0)]));
+    run_ipc_command(json!(["set_property", "mute", muted])).map(|_| ())
+}
+
+#[tauri::command]
+fn mpv_set_speed(speed: f64) -> Result<(), String> {
+    run_ipc_command(json!(["set_property", "speed", speed.clamp(0.25, 4.0)])).map(|_| ())
+}
+
+#[tauri::command]
+fn mpv_set_audio_track(track_id: i64) -> Result<(), String> {
+    run_ipc_command(json!(["set_property", "aid", track_id])).map(|_| ())
+}
+
+#[tauri::command]
+fn mpv_set_sub_track(track_id: Option<i64>) -> Result<(), String> {
+    match track_id {
+        Some(id) => run_ipc_command(json!(["set_property", "sid", id])).map(|_| ()),
+        None => run_ipc_command(json!(["set_property", "sid", "no"])).map(|_| ()),
+    }
+}
+
+#[tauri::command]
+fn mpv_set_sub_delay(delay_sec: f64) -> Result<(), String> {
+    run_ipc_command(json!(["set_property", "sub-delay", delay_sec])).map(|_| ())
+}
+
+#[tauri::command]
+fn mpv_sync_bounds(window: WebviewWindow) {
+    sync_window_bounds(&window);
+}
+
+#[tauri::command]
+fn open_in_external_player(
+    app: AppHandle,
+    url: String,
+    title: String,
+    start_sec: Option<u64>,
+    subtitle_url: Option<String>,
+) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Only http/https stream URLs can be launched".to_string());
+    }
+    let state = read_state_from_disk();
+    let custom_path = state.playback_prefs.custom_external_player_path.trim().to_string();
+    let target = if !custom_path.is_empty() && PathBuf::from(&custom_path).is_file() {
+        let lower = custom_path.to_lowercase();
+        let label = if lower.contains("mpv") {
+            "mpv"
+        } else if lower.contains("vlc") {
+            "VLC"
+        } else {
+            "Custom Player"
+        };
+        Some((label.to_string(), custom_path))
+    } else if let Some(found) = find_external_player() {
+        Some(found)
+    } else if let Some(bundled) = find_bundled_mpv(Some(&app)) {
+        Some(("mpv".to_string(), bundled.to_string_lossy().to_string()))
+    } else {
+        None
+    };
+
+    if let Some((label, bin)) = target {
+        let mut cmd = Command::new(&bin);
+        if label == "mpv" {
+            cmd.arg(format!("--force-media-title={title}"))
+                .arg("--hwdec=auto-safe")
+                .arg("--vo=gpu-next")
+                .arg("--gpu-api=d3d11");
+            if let Some(sec) = start_sec.filter(|s| *s > 3) {
+                cmd.arg(format!("--start=+{sec}"));
+            }
+            if let Some(sub) = subtitle_url.as_deref().filter(|s| s.starts_with("http")) {
+                cmd.arg(format!("--sub-file={sub}"));
+            }
+            cmd.arg(trimmed);
+        } else if label == "VLC" {
+            cmd.arg(trimmed).arg(format!("--meta-title={title}"));
+            if let Some(sec) = start_sec.filter(|s| *s > 3) {
+                cmd.arg(format!("--start-time={sec}"));
+            }
+            if let Some(sub) = subtitle_url.as_deref().filter(|s| s.starts_with("http")) {
+                cmd.arg(format!("--sub-file={sub}"));
+            }
+        } else {
+            cmd.arg(trimmed);
+        }
+        cmd.spawn().map_err(|e| format!("Failed to launch {label}: {e}"))?;
+        Ok(label)
+    } else {
+        Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("Failed to open stream: {e}"))?;
+        Ok("Windows Default".to_string())
+    }
+}
+
+#[tauri::command]
+async fn install_plugin_repo(manifest_url: String) -> Result<DesktopState, String> {
+    let client = http_client();
+    let mut repo = fetch_and_validate_repo_manifest(&client, &manifest_url, now_ms()).await?;
+    let mut state = read_state_from_disk();
+    if let Some(existing) = state.plugin_repos.iter_mut().find(|r| r.id == repo.id) {
+        repo.enabled = existing.enabled;
+        repo.order = existing.order;
+        repo.accepted_at = existing.accepted_at.or(Some(now_ms()));
+        for p in &mut repo.plugins {
+            if let Some(old) = existing.plugins.iter().find(|op| op.id == p.id) {
+                p.enabled = old.enabled;
+                p.order = old.order;
+                p.consecutive_failures = old.consecutive_failures;
+                p.auto_disabled = old.auto_disabled;
+            }
+        }
+        *existing = repo;
+    } else {
+        repo.order = state.plugin_repos.len();
+        state.plugin_repos.push(repo);
+    }
+    write_state_to_disk(&state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+async fn refresh_plugin_repos() -> Result<DesktopState, String> {
+    let client = http_client();
+    let mut state = read_state_from_disk();
+    let now = now_ms();
+    let futs = state.plugin_repos.iter().map(|existing| {
+        let c = client.clone();
+        let ex = existing.clone();
+        async move {
+            match fetch_and_validate_repo_manifest(&c, &ex.manifest_url, now).await {
+                Ok(mut updated) => {
+                    updated.enabled = ex.enabled;
+                    updated.order = ex.order;
+                    updated.accepted_at = ex.accepted_at;
+                    for p in &mut updated.plugins {
+                        if let Some(old) = ex.plugins.iter().find(|op| op.id == p.id) {
+                            p.enabled = old.enabled;
+                            p.order = old.order;
+                            p.consecutive_failures = old.consecutive_failures;
+                            p.auto_disabled = old.auto_disabled;
+                        }
+                    }
+                    updated
+                }
+                Err(_) => ex,
+            }
+        }
+    });
+    state.plugin_repos = join_all(futs).await;
+    write_state_to_disk(&state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+async fn get_plugin_script(script_url: String, sha256: Option<String>) -> Result<String, String> {
+    let client = http_client();
+    fetch_plugin_script(&client, &script_url, sha256.as_deref()).await
+}
+
+#[tauri::command]
+async fn plugin_fetch(
+    url: String,
+    method: String,
+    headers: HashMap<String, String>,
+    body: Option<String>,
+    allowed_hosts: Vec<String>,
+) -> Result<PluginFetchResponse, String> {
+    execute_plugin_fetch(url, method, headers, body, allowed_hosts).await
+}
+
+#[tauri::command]
+fn get_safe_mode_status() -> SafeModeState {
+    read_safe_mode(&state_dir())
+}
+
+#[tauri::command]
+fn mark_home_stable() -> SafeModeState {
+    mark_home_stable_file(&state_dir())
+}
+
+#[tauri::command]
+fn prepare_normal_restart() -> SafeModeState {
+    prepare_restart_file(&state_dir())
+}
+
+#[tauri::command]
+fn record_crash(
+    thread_name: String,
+    exception_class: String,
+    message: String,
+    stack_trace: String,
+    in_details: bool,
+) -> SafeModeState {
+    record_crash_file(
+        &state_dir(),
+        env!("CARGO_PKG_VERSION"),
+        &thread_name,
+        &exception_class,
+        &message,
+        &stack_trace,
+        in_details,
+    )
+}
+
+#[tauri::command]
+fn record_local_metric(event_type: String, duration_ms: Option<u64>, detail: String) {
+    record_metric_file(&state_dir(), &event_type, duration_ms, &detail);
+}
+
+#[tauri::command]
+fn save_crash_recovery(tab: String, detail_id: Option<String>, detail_type: Option<String>) {
+    save_recovery_file(&state_dir(), &tab, detail_id, detail_type);
+}
+
+#[tauri::command]
+fn consume_crash_recovery() -> CrashRecoverySnapshot {
+    consume_recovery_file(&state_dir())
+}
+
+#[tauri::command]
+fn build_diagnostic_report() -> String {
+    let dir = state_dir();
+    let state = read_state_from_disk();
+    let signed_in = load_session(&dir).is_some();
+    let plugins_count: usize = state.plugin_repos.iter().map(|r| r.plugins.len()).sum();
+    build_diag_text(
+        &dir,
+        env!("CARGO_PKG_VERSION"),
+        &state.theme,
+        state.amoled_pure_black,
+        state.ui_scale_percent,
+        state.addons.len(),
+        plugins_count,
+        state.collections.len(),
+        state.profiles.len(),
+        signed_in,
+        state.last_sync_at,
+        &state.navigation_style,
+    )
+}
+
+#[tauri::command]
+fn export_state_backup() -> Result<String, String> {
+    let state = read_state_from_disk();
+    serde_json::to_string_pretty(&state).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn import_state_backup(json: String) -> Result<DesktopState, String> {
+    let mut parsed: DesktopState =
+        serde_json::from_str(&json).map_err(|e| format!("Invalid backup JSON: {e}"))?;
+    if parsed.profiles.is_empty() {
+        parsed.profiles = DesktopState::default().profiles;
+    }
+    if !parsed.profiles.iter().any(|p| p.id == parsed.active_profile_id) {
+        parsed.active_profile_id = parsed.profiles[0].id.clone();
+    }
+    write_state_to_disk(&parsed)?;
+    Ok(parsed)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = on_app_launch(&state_dir());
+    tauri::Builder::default()
+        .on_window_event(|window, event| match event {
+            WindowEvent::Moved(_)
+            | WindowEvent::Resized(_)
+            | WindowEvent::Focused(_)
+            | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                    sync_window_bounds(&wv);
+                }
+            }
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                stop_mpv();
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_desktop_state,
+            save_desktop_state,
+            get_runtime_info,
+            get_account_state,
+            account_sign_in,
+            account_sync_now,
+            account_sign_out,
+            install_addon_url,
+            refresh_all_addons,
+            fetch_home_catalogs,
+            search_all_addons,
+            get_media_detail,
+            get_media_streams,
+            get_media_subtitles,
+            load_subtitle_cues,
+            parse_local_subtitle,
+            mpv_is_available,
+            mpv_play,
+            mpv_stop,
+            mpv_get_state,
+            mpv_set_pause,
+            mpv_seek,
+            mpv_set_volume,
+            mpv_set_speed,
+            mpv_set_audio_track,
+            mpv_set_sub_track,
+            mpv_set_sub_delay,
+            mpv_sync_bounds,
+            open_in_external_player,
+            install_plugin_repo,
+            refresh_plugin_repos,
+            get_plugin_script,
+            plugin_fetch,
+            get_safe_mode_status,
+            mark_home_stable,
+            prepare_normal_restart,
+            record_crash,
+            record_local_metric,
+            save_crash_recovery,
+            consume_crash_recovery,
+            build_diagnostic_report,
+            export_state_backup,
+            import_state_backup
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Quern Windows");
+}

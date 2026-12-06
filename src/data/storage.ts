@@ -1,0 +1,362 @@
+import { invoke } from "@tauri-apps/api/core";
+import { resolveThemePreset } from "./themes";
+import {
+  AccountSyncResult,
+  CatalogRow,
+  CrashRecoverySnapshot,
+  DEFAULT_DESKTOP_STATE,
+  DEFAULT_HOME_PREFS,
+  DEFAULT_PLAYBACK_PREFS,
+  DEFAULT_SUBTITLE_PREFS,
+  DesktopRuntimeInfo,
+  DesktopState,
+  MediaDetail,
+  MediaItem,
+  MpvStateSnapshot,
+  PublicAccountState,
+  SafeModeState,
+  StreamSource,
+  SubtitleCue,
+  SubtitleTrack,
+} from "../model/state";
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function normalizeLoadedState(loaded: Partial<DesktopState>): DesktopState {
+  return {
+    ...DEFAULT_DESKTOP_STATE,
+    ...loaded,
+    theme: resolveThemePreset(loaded.theme),
+    amoledPureBlack: Boolean(loaded.amoledPureBlack),
+    navigationStyle: loaded.navigationStyle ?? "SIDEBAR_LEFT",
+    sidebarAutoHide: Boolean(loaded.sidebarAutoHide),
+    addons: loaded.addons ?? [],
+    hiddenCatalogKeys: loaded.hiddenCatalogKeys ?? [],
+    homeRowOrder: loaded.homeRowOrder ?? [],
+    collections: loaded.collections ?? [],
+    pluginsEnabled: loaded.pluginsEnabled ?? true,
+    pluginRepos: loaded.pluginRepos ?? [],
+    favorites: loaded.favorites ?? [],
+    progress: loaded.progress ?? [],
+    sourceMemory: loaded.sourceMemory ?? [],
+    subtitlePrefs: { ...DEFAULT_SUBTITLE_PREFS, ...(loaded.subtitlePrefs ?? {}) },
+    playbackPrefs: { ...DEFAULT_PLAYBACK_PREFS, ...(loaded.playbackPrefs ?? {}) },
+    homePrefs: { ...DEFAULT_HOME_PREFS, ...(loaded.homePrefs ?? {}) },
+  };
+}
+
+export async function loadDesktopState(): Promise<DesktopState> {
+  if (!isTauriRuntime()) return DEFAULT_DESKTOP_STATE;
+  try {
+    const loaded = await invoke<DesktopState>("load_desktop_state");
+    return normalizeLoadedState(loaded);
+  } catch {
+    return DEFAULT_DESKTOP_STATE;
+  }
+}
+
+export async function saveDesktopState(state: DesktopState): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("save_desktop_state", { state });
+  } catch {
+    // ignore
+  }
+}
+
+export async function getRuntimeInfo(): Promise<DesktopRuntimeInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      appVersion: "1.12.0",
+      platform: "windows",
+      dataDir: "%APPDATA%\\Quern",
+      syncSection: "settings_desktop",
+      detectedExternalPlayer: null,
+    };
+  }
+  return invoke<DesktopRuntimeInfo>("get_runtime_info");
+}
+
+export async function getAccountState(): Promise<PublicAccountState> {
+  if (!isTauriRuntime()) {
+    return {
+      isSignedIn: false,
+      email: "",
+      userId: "",
+      lastSyncAt: 0,
+      syncedAddonsCount: 0,
+      syncedProfilesCount: 0,
+    };
+  }
+  return invoke<PublicAccountState>("get_account_state");
+}
+
+export async function accountSignIn(email: string, password: string): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_sign_in", { email, password });
+  return { account: res.account, state: normalizeLoadedState(res.state) };
+}
+
+export async function accountSyncNow(): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_sync_now");
+  return { account: res.account, state: normalizeLoadedState(res.state) };
+}
+
+export async function accountSignOut(): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_sign_out");
+  return { account: res.account, state: normalizeLoadedState(res.state) };
+}
+
+export async function installAddonUrl(manifestUrl: string): Promise<DesktopState> {
+  const res = await invoke<DesktopState>("install_addon_url", { manifestUrl });
+  return normalizeLoadedState(res);
+}
+
+export async function refreshAllAddons(): Promise<DesktopState> {
+  const res = await invoke<DesktopState>("refresh_all_addons");
+  return normalizeLoadedState(res);
+}
+
+export async function fetchHomeCatalogs(): Promise<CatalogRow[]> {
+  return invoke<CatalogRow[]>("fetch_home_catalogs");
+}
+
+export async function searchAllAddons(query: string): Promise<MediaItem[]> {
+  return invoke<MediaItem[]>("search_all_addons", { query });
+}
+
+export async function getMediaDetail(mediaType: string, id: string): Promise<MediaDetail> {
+  return invoke<MediaDetail>("get_media_detail", { mediaType, id });
+}
+
+export async function getMediaStreams(mediaType: string, streamId: string): Promise<StreamSource[]> {
+  return invoke<StreamSource[]>("get_media_streams", { mediaType, streamId });
+}
+
+export async function getMediaSubtitles(mediaType: string, streamId: string): Promise<SubtitleTrack[]> {
+  return invoke<SubtitleTrack[]>("get_media_subtitles", { mediaType, streamId });
+}
+
+export async function loadSubtitleCues(url: string): Promise<SubtitleCue[]> {
+  return invoke<SubtitleCue[]>("load_subtitle_cues", { url });
+}
+
+export async function parseLocalSubtitle(content: string): Promise<SubtitleCue[]> {
+  return invoke<SubtitleCue[]>("parse_local_subtitle", { content });
+}
+
+// --- Plugins (v1.11.0) ---
+export async function installPluginRepo(manifestUrl: string): Promise<DesktopState> {
+  const res = await invoke<DesktopState>("install_plugin_repo", { manifestUrl });
+  return normalizeLoadedState(res);
+}
+
+export async function refreshPluginRepos(): Promise<DesktopState> {
+  const res = await invoke<DesktopState>("refresh_plugin_repos");
+  return normalizeLoadedState(res);
+}
+
+export async function getPluginScript(scriptUrl: string, sha256: string | null): Promise<string> {
+  return invoke<string>("get_plugin_script", { scriptUrl, sha256 });
+}
+
+export interface PluginFetchResponse {
+  status: number;
+  ok: boolean;
+  body: string;
+  headers: Record<string, string>;
+}
+
+export async function pluginFetch(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | null,
+  allowedHosts: string[]
+): Promise<PluginFetchResponse> {
+  return invoke<PluginFetchResponse>("plugin_fetch", {
+    url,
+    method,
+    headers,
+    body,
+    allowedHosts,
+  });
+}
+
+// --- Stability, Safe Mode & Diagnostics (v1.12.0) ---
+export async function getSafeModeStatus(): Promise<SafeModeState> {
+  if (!isTauriRuntime()) {
+    return {
+      earlyCrashCount: 0,
+      lastLaunchMs: 0,
+      lastCrashMs: 0,
+      safeModeActive: false,
+      homeStableReached: true,
+    };
+  }
+  return invoke<SafeModeState>("get_safe_mode_status");
+}
+
+export async function markHomeStable(): Promise<SafeModeState | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<SafeModeState>("mark_home_stable");
+}
+
+export async function prepareNormalRestart(): Promise<SafeModeState | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<SafeModeState>("prepare_normal_restart");
+}
+
+export async function recordCrash(
+  threadName: string,
+  exceptionClass: string,
+  message: string,
+  stackTrace: string,
+  inDetails: boolean
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("record_crash", {
+      threadName,
+      exceptionClass,
+      message,
+      stackTrace,
+      inDetails,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function recordLocalMetric(
+  eventType: string,
+  durationMs: number | null,
+  detail: string
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("record_local_metric", { eventType, durationMs, detail });
+  } catch {
+    // ignore
+  }
+}
+
+export async function saveCrashRecovery(
+  tab: string,
+  detailId: string | null,
+  detailType: string | null
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("save_crash_recovery", { tab, detailId, detailType });
+  } catch {
+    // ignore
+  }
+}
+
+export async function consumeCrashRecovery(): Promise<CrashRecoverySnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<CrashRecoverySnapshot>("consume_crash_recovery");
+  } catch {
+    return null;
+  }
+}
+
+export async function buildDiagnosticReport(): Promise<string> {
+  if (!isTauriRuntime()) return "Quern Windows Diagnostic Report (browser preview)";
+  return invoke<string>("build_diagnostic_report");
+}
+
+export async function exportStateBackup(): Promise<string> {
+  return invoke<string>("export_state_backup");
+}
+
+export async function importStateBackup(json: string): Promise<DesktopState> {
+  const res = await invoke<DesktopState>("import_state_backup", { json });
+  return normalizeLoadedState(res);
+}
+
+// --- Native mpv IPC ---
+export async function mpvIsAvailable(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    return await invoke<boolean>("mpv_is_available");
+  } catch {
+    return false;
+  }
+}
+
+export async function mpvPlay(
+  url: string,
+  startSec: number,
+  speed: number,
+  volume: number
+): Promise<void> {
+  return invoke<void>("mpv_play", { url, startSec, speed, volume });
+}
+
+export async function mpvStop(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke<void>("mpv_stop");
+  } catch {
+    // ignore
+  }
+}
+
+export async function mpvGetState(): Promise<MpvStateSnapshot> {
+  return invoke<MpvStateSnapshot>("mpv_get_state");
+}
+
+export async function mpvSetPause(paused: boolean): Promise<void> {
+  return invoke<void>("mpv_set_pause", { paused });
+}
+
+export async function mpvSeek(seconds: number, relative: boolean): Promise<void> {
+  return invoke<void>("mpv_seek", { seconds, relative });
+}
+
+export async function mpvSetVolume(volume: number, muted: boolean): Promise<void> {
+  return invoke<void>("mpv_set_volume", { volume, muted });
+}
+
+export async function mpvSetSpeed(speed: number): Promise<void> {
+  return invoke<void>("mpv_set_speed", { speed });
+}
+
+export async function mpvSetAudioTrack(trackId: number): Promise<void> {
+  return invoke<void>("mpv_set_audio_track", { trackId });
+}
+
+export async function mpvSetSubTrack(trackId: number | null): Promise<void> {
+  return invoke<void>("mpv_set_sub_track", { trackId });
+}
+
+export async function mpvSetSubDelay(delaySec: number): Promise<void> {
+  return invoke<void>("mpv_set_sub_delay", { delaySec });
+}
+
+export async function mpvSyncBounds(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke<void>("mpv_sync_bounds");
+  } catch {
+    // ignore
+  }
+}
+
+export async function openInExternalPlayer(
+  url: string,
+  title: string,
+  startSec?: number,
+  subtitleUrl?: string | null
+): Promise<string> {
+  return invoke<string>("open_in_external_player", {
+    url,
+    title,
+    startSec: startSec ?? null,
+    subtitleUrl: subtitleUrl ?? null,
+  });
+}

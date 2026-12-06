@@ -1,0 +1,617 @@
+export type Lang = "en" | "ar";
+
+export interface QuernStrings {
+  brand: string;
+  navHome: string;
+  navSearch: string;
+  navLibrary: string;
+  navSettings: string;
+  whosWatching: string;
+  createProfile: string;
+  profileName: string;
+  createBtn: string;
+  cancelBtn: string;
+  closeBtn: string;
+  doneBtn: string;
+  deleteBtn: string;
+  backBtn: string;
+  refreshBtn: string;
+  manageProfiles: string;
+  pictureLabel: string;
+  backgroundLabel: string;
+  choosePicture: string;
+  chooseBackground: string;
+  tabAll: string;
+  tabAnimals: string;
+  tabCharacters: string;
+  tabPeople: string;
+  tabMonogram: string;
+  monogramHint: string;
+  customAvatarTitle: string;
+  customBgTitle: string;
+  customUrlPrivacy: string;
+  customUrlApply: string;
+  customUrlClear: string;
+  customUrlInvalid: string;
+  emptyHomeTitle: string;
+  emptyHomeDesc: string;
+  signInAccountBtn: string;
+  addAddonBtn: string;
+  continueWatching: string;
+  viewDetailsBtn: string;
+  playBtn: string;
+  resumeBtn: string;
+  loadingCatalogs: string;
+  searchTitle: string;
+  searchPlaceholder: string;
+  searchBtn: string;
+  searchEmpty: string;
+  searchNeedAddons: string;
+  libraryTitle: string;
+  favoritesTitle: string;
+  libraryEmpty: string;
+  addToFavorites: string;
+  inFavorites: string;
+  seasonsLabel: string;
+  seasonPrefix: string;
+  castLabel: string;
+  sourcesTitle: string;
+  loadingSources: string;
+  noSourcesFound: string;
+  openExternalBtn: string;
+  switchSourceBtn: string;
+  subtitlesBtn: string;
+  subtitlesOff: string;
+  subtitlesLocalBtn: string;
+  subtitlesDelayLabel: string;
+  subtitlesSizeLabel: string;
+  subtitlesColorLabel: string;
+  subtitlesBgLabel: string;
+  subtitlesPosLabel: string;
+  subtitlesBgBox: string;
+  subtitlesBgShadow: string;
+  subtitlesBgNone: string;
+  audioTrackBtn: string;
+  speedBtn: string;
+  nextEpisodeBtn: string;
+  playerErrorHint: string;
+  settingsTitle: string;
+  secAccount: string;
+  secAddons: string;
+  secPlayback: string;
+  secSubtitles: string;
+  secHomeLayout: string;
+  secProfiles: string;
+  secSystem: string;
+  languageLabel: string;
+  languageDesc: string;
+  uiScaleLabel: string;
+  uiScaleDesc: string;
+  cardSizeLabel: string;
+  cardCompact: string;
+  cardStandard: string;
+  cardLarge: string;
+  showHeroLabel: string;
+  showContinueLabel: string;
+  showRatingsLabel: string;
+  prefSubLangLabel: string;
+  prefSubLangDesc: string;
+  skipStepLabel: string;
+  autoNextEpLabel: string;
+  defaultSpeedLabel: string;
+  preferredPlayerLabel: string;
+  playerBuiltin: string;
+  playerExternal: string;
+  customPlayerPathLabel: string;
+  customPlayerPathPlaceholder: string;
+  manageCatalogsTitle: string;
+  manageCatalogsDesc: string;
+  clearHistoryBtn: string;
+  accountTitle: string;
+  accountDesc: string;
+  emailLabel: string;
+  passwordLabel: string;
+  signInBtn: string;
+  signingInBtn: string;
+  syncNowBtn: string;
+  syncingBtn: string;
+  signOutBtn: string;
+  signedInAs: string;
+  addonsTitle: string;
+  addonsDesc: string;
+  addonUrlPlaceholder: string;
+  installAddonBtn: string;
+  installingBtn: string;
+  refreshAddonsBtn: string;
+  noAddonsInstalled: string;
+  syncIsolationNote: string;
+  aboutTitle: string;
+  licensesBtn: string;
+  bgNames: Record<string, string>;
+  // v1.9 - v1.12 additions
+  secProfile: string;
+  secAppearance: string;
+  secLayout: string;
+  secIntegrations: string;
+  secAdvanced: string;
+  secAbout: string;
+  settingsSearchPlaceholder: string;
+  crystalThemesTitle: string;
+  crystalThemesDesc: string;
+  amoledLabel: string;
+  amoledDesc: string;
+  navStyleLabel: string;
+  navLeft: string;
+  navAutoHide: string;
+  navTopBar: string;
+  sidebarAutoHideLabel: string;
+  cardXLarge: string;
+  cardShapeLabel: string;
+  shapePortrait: string;
+  shapeLandscape: string;
+  shapeSquare: string;
+  cardCornerLabel: string;
+  cornerSharp: string;
+  cornerRounded: string;
+  cornerExtraRounded: string;
+  showLabelsLabel: string;
+  cwSortLabel: string;
+  cwSortRecent: string;
+  cwSortProgress: string;
+  cwSortTitle: string;
+  cwActionLabel: string;
+  cwActionDetails: string;
+  cwActionResume: string;
+  collectionsTitle: string;
+  collectionsDesc: string;
+  newCollectionPlaceholder: string;
+  createCollectionBtn: string;
+  pinnedLabel: string;
+  pinBtn: string;
+  unpinBtn: string;
+  addFolderBtn: string;
+  homeRowOrderTitle: string;
+  homeRowOrderDesc: string;
+  resetOrderBtn: string;
+  pluginsTitle: string;
+  pluginsDesc: string;
+  pluginsMasterLabel: string;
+  pluginRepoPlaceholder: string;
+  addPluginRepoBtn: string;
+  pluginBadge: string;
+  mayNotPlayBadge: string;
+  safeModeBannerText: string;
+  restartNormallyBtn: string;
+  sendReportBtn: string;
+  diagnosticReportBtn: string;
+  diagnosticReportTitle: string;
+  copyReportBtn: string;
+  copiedLabel: string;
+  backupExportBtn: string;
+  backupImportBtn: string;
+  playbackInfoBtn: string;
+  switchingSourceToast: string;
+}
+
+export const STRINGS: Record<Lang, QuernStrings> = {
+  en: {
+    brand: "QUERN",
+    navHome: "Home",
+    navSearch: "Search",
+    navLibrary: "Library",
+    navSettings: "Settings",
+    whosWatching: "Who's watching?",
+    createProfile: "Create Profile",
+    profileName: "Profile Name",
+    createBtn: "Create",
+    cancelBtn: "Cancel",
+    closeBtn: "Close",
+    doneBtn: "Done",
+    deleteBtn: "Delete",
+    backBtn: "Back",
+    refreshBtn: "Refresh",
+    manageProfiles: "Manage Profiles",
+    pictureLabel: "Picture",
+    backgroundLabel: "Background",
+    choosePicture: "Choose a picture",
+    chooseBackground: "Choose a background",
+    tabAll: "All",
+    tabAnimals: "Animals",
+    tabCharacters: "Characters",
+    tabPeople: "People",
+    tabMonogram: "Monogram",
+    monogramHint: "Serif initials on tinted obsidian glass",
+    customAvatarTitle: "Custom picture URL (HTTPS)",
+    customBgTitle: "Custom image URL (HTTPS)",
+    customUrlPrivacy: "Privacy note: the image host can see your device's IP address.",
+    customUrlApply: "Use link",
+    customUrlClear: "Clear link",
+    customUrlInvalid: "Link must start with https:// and include a valid host",
+    emptyHomeTitle: "Sign in or Add an Addon to Get Started",
+    emptyHomeDesc:
+      "Quern is a client-only player with no bundled sources or catalogs. Sign in to your Quern account to sync your addons, profiles & Continue Watching from TV, or add any Stremio addon URL directly.",
+    signInAccountBtn: "Sign in to Quern Account",
+    addAddonBtn: "Add Addon URL",
+    continueWatching: "Continue Watching",
+    viewDetailsBtn: "Details & Sources",
+    playBtn: "Play",
+    resumeBtn: "Resume",
+    loadingCatalogs: "Loading your catalogs…",
+    searchTitle: "Search Everywhere",
+    searchPlaceholder: "Search movies & series across your addons…",
+    searchBtn: "Search",
+    searchEmpty: "No results found. Try another title.",
+    searchNeedAddons: "Install an addon or sign in to your Quern account first to search.",
+    libraryTitle: "Library",
+    favoritesTitle: "Favorites",
+    libraryEmpty: "No favorites or watch history yet for this profile.",
+    addToFavorites: "Add to Library",
+    inFavorites: "In Library",
+    seasonsLabel: "Seasons & Episodes",
+    seasonPrefix: "Season",
+    castLabel: "Cast",
+    sourcesTitle: "Available Sources",
+    loadingSources: "Finding streams across your addons…",
+    noSourcesFound: "No playable streams returned by your enabled addons for this title.",
+    openExternalBtn: "Open External",
+    switchSourceBtn: "Sources",
+    subtitlesBtn: "Subtitles",
+    subtitlesOff: "Off",
+    subtitlesLocalBtn: "Load .SRT / .VTT from PC",
+    subtitlesDelayLabel: "Subtitle Sync (Delay)",
+    subtitlesSizeLabel: "Text Size",
+    subtitlesColorLabel: "Text Color",
+    subtitlesBgLabel: "Background",
+    subtitlesPosLabel: "Bottom Offset",
+    subtitlesBgBox: "Glass Box",
+    subtitlesBgShadow: "Drop Shadow",
+    subtitlesBgNone: "None",
+    audioTrackBtn: "Audio",
+    speedBtn: "Speed",
+    nextEpisodeBtn: "Next Episode",
+    playerErrorHint:
+      "This stream codec (e.g. MKV / HEVC / Dolby) isn't supported in WebView2. Click Open External to play it with mpv or VLC.",
+    settingsTitle: "Settings",
+    secAccount: "Account & Sync",
+    secAddons: "Addons & Catalogs",
+    secPlayback: "Playback",
+    secSubtitles: "Subtitles",
+    secHomeLayout: "Home & Appearance",
+    secProfiles: "Profiles",
+    secSystem: "System",
+    languageLabel: "Language",
+    languageDesc: "Switch between English (LTR) and Arabic (RTL)",
+    uiScaleLabel: "Interface Size",
+    uiScaleDesc: "Scale UI density for 1080p, 1440p, or 4K displays",
+    cardSizeLabel: "Poster Card Size",
+    cardCompact: "Compact",
+    cardStandard: "Standard",
+    cardLarge: "Large",
+    showHeroLabel: "Show Hero Banner on Home",
+    showContinueLabel: "Show Continue Watching Row",
+    showRatingsLabel: "Show Rating Badges on Posters",
+    prefSubLangLabel: "Preferred Subtitle Language",
+    prefSubLangDesc: "Automatically picks matching subtitles when starting playback",
+    skipStepLabel: "Skip Forward / Back Step",
+    autoNextEpLabel: "Auto-play Next Episode",
+    defaultSpeedLabel: "Default Playback Speed",
+    preferredPlayerLabel: "Default Player",
+    playerBuiltin: "Built-in Cinema Player",
+    playerExternal: "External Player (mpv / VLC)",
+    customPlayerPathLabel: "Custom External Player Path (optional)",
+    customPlayerPathPlaceholder: "C:\\Program Files\\mpv\\mpv.exe",
+    manageCatalogsTitle: "Visible Home Catalogs",
+    manageCatalogsDesc: "Hide or show individual catalog rows from your installed addons",
+    clearHistoryBtn: "Clear Watch History (This Profile)",
+    accountTitle: "Quern Account & Cloud Sync",
+    accountDesc:
+      "Sign in with your Quern email and password to pull your encrypted addons, profiles, favorites, and Continue Watching. Your Android TV settings (settings_tv) are never touched.",
+    emailLabel: "Email",
+    passwordLabel: "Password",
+    signInBtn: "Sign In & Sync",
+    signingInBtn: "Signing in…",
+    syncNowBtn: "Sync Now",
+    syncingBtn: "Syncing…",
+    signOutBtn: "Sign Out",
+    signedInAs: "Signed in as",
+    addonsTitle: "Installed Stremio Addons",
+    addonsDesc: "Paste any Stremio addon manifest URL (https://…/manifest.json or stremio://…).",
+    addonUrlPlaceholder: "https://example.com/manifest.json",
+    installAddonBtn: "Install Addon",
+    installingBtn: "Installing…",
+    refreshAddonsBtn: "Refresh All",
+    noAddonsInstalled: "No addons installed yet. Sign in to sync your TV addons or paste an addon URL above.",
+    syncIsolationNote: "Isolated desktop settings (settings_desktop) — TV settings are never modified.",
+    aboutTitle: "About Quern Windows",
+    licensesBtn: "Open-Source Licenses",
+    bgNames: {
+      crystal_onyx: "Crystal Onyx",
+      crystal_slate: "Crystal Slate",
+      crystal_silver: "Crystal Silver",
+      crystal_sapphire: "Crystal Sapphire",
+      crystal_aurora: "Crystal Aurora",
+      crystal_amber: "Crystal Amber",
+      midnight: "Midnight",
+      ember: "Ember",
+      aurora: "Aurora",
+      orchid: "Orchid",
+      tide: "Tide",
+      dune: "Dune",
+      nebula: "Nebula",
+      monsoon: "Monsoon",
+      obsidian: "Obsidian",
+    },
+    secProfile: "Profile",
+    secAppearance: "Appearance",
+    secLayout: "Layout",
+    secIntegrations: "Integrations",
+    secAdvanced: "Advanced",
+    secAbout: "About",
+    settingsSearchPlaceholder: "Search settings…",
+    crystalThemesTitle: "Crystal Themes",
+    crystalThemesDesc: "Choose one of the 6 crystal palettes with matching background and Q logo.",
+    amoledLabel: "AMOLED Pure Black",
+    amoledDesc: "True #000000 background and surfaces while keeping your theme accent.",
+    navStyleLabel: "Navigation Style",
+    navLeft: "Left Sidebar",
+    navAutoHide: "Auto-Hide Sidebar",
+    navTopBar: "Top Bar",
+    sidebarAutoHideLabel: "Collapse Sidebar Until Hover",
+    cardXLarge: "Extra Large",
+    cardShapeLabel: "Card Shape",
+    shapePortrait: "Portrait (2:3)",
+    shapeLandscape: "Landscape (16:9)",
+    shapeSquare: "Square (1:1)",
+    cardCornerLabel: "Card Corners",
+    cornerSharp: "Sharp",
+    cornerRounded: "Rounded",
+    cornerExtraRounded: "Extra Rounded",
+    showLabelsLabel: "Show Title Labels Under Posters",
+    cwSortLabel: "Continue Watching Sort",
+    cwSortRecent: "Recently Watched",
+    cwSortProgress: "Most Progress",
+    cwSortTitle: "Title (A–Z)",
+    cwActionLabel: "Continue Watching Click Action",
+    cwActionDetails: "Open Details",
+    cwActionResume: "Resume Directly",
+    collectionsTitle: "Collections",
+    collectionsDesc: "Build custom folders from your catalogs and pin them as Home rows.",
+    newCollectionPlaceholder: "Collection name (e.g. Sci-Fi Favorites)",
+    createCollectionBtn: "Create Collection",
+    pinnedLabel: "Pinned on Home",
+    pinBtn: "Pin to Home",
+    unpinBtn: "Unpin",
+    addFolderBtn: "Add Catalog Folder",
+    homeRowOrderTitle: "Home Row Order",
+    homeRowOrderDesc: "Reorder catalog rows and pinned collections on Home.",
+    resetOrderBtn: "Reset Default Order",
+    pluginsTitle: "Plugins (Sandboxed)",
+    pluginsDesc: "Add HTTPS plugin repositories. Plugins run in an isolated sandbox limited to their declared hosts.",
+    pluginsMasterLabel: "Enable Plugins",
+    pluginRepoPlaceholder: "https://example.com/plugins.json",
+    addPluginRepoBtn: "Add Repository",
+    pluginBadge: "Plugin",
+    mayNotPlayBadge: "May not play",
+    safeModeBannerText: "Quern restarted in Safe Mode after a problem.",
+    restartNormallyBtn: "Restart normally",
+    sendReportBtn: "Send report",
+    diagnosticReportBtn: "Diagnostic Report",
+    diagnosticReportTitle: "Sanitized Diagnostic Report",
+    copyReportBtn: "Copy Report",
+    copiedLabel: "Copied!",
+    backupExportBtn: "Export JSON Backup",
+    backupImportBtn: "Import JSON Backup",
+    playbackInfoBtn: "Info",
+    switchingSourceToast: "Switching to next source…",
+  },
+  ar: {
+    brand: "QUERN",
+    navHome: "الرئيسية",
+    navSearch: "البحث",
+    navLibrary: "المكتبة",
+    navSettings: "الإعدادات",
+    whosWatching: "مين يشاهد؟",
+    createProfile: "إنشاء بروفايل",
+    profileName: "اسم البروفايل",
+    createBtn: "إنشاء",
+    cancelBtn: "إلغاء",
+    closeBtn: "إغلاق",
+    doneBtn: "تم",
+    deleteBtn: "حذف",
+    backBtn: "رجوع",
+    refreshBtn: "تحديث",
+    manageProfiles: "إدارة البروفايلات",
+    pictureLabel: "الصورة",
+    backgroundLabel: "الخلفية",
+    choosePicture: "اختر صورة",
+    chooseBackground: "اختر خلفية",
+    tabAll: "الكل",
+    tabAnimals: "حيوانات",
+    tabCharacters: "شخصيات",
+    tabPeople: "أشخاص",
+    tabMonogram: "مونوغرام",
+    monogramHint: "أحرف الاسم بخط سيريف على زجاج داكن ملوّن",
+    customAvatarTitle: "رابط صورة مخصّصة (HTTPS)",
+    customBgTitle: "رابط خلفية مخصّصة (HTTPS)",
+    customUrlPrivacy: "ملاحظة خصوصية: يمكن لمستضيف الصورة رؤية عنوان IP الخاص بجهازك.",
+    customUrlApply: "استخدام الرابط",
+    customUrlClear: "مسح الرابط",
+    customUrlInvalid: "يجب أن يبدأ الرابط بـ https:// ويحتوي على نطاق صالح",
+    emptyHomeTitle: "سجّل الدخول أو أضف مصدراً للبدء",
+    emptyHomeDesc:
+      "Quern مشغّل عميل فقط ولا يحتوي على أي مصادر مدمجة. سجّل الدخول بحسابك في Quern لجلب إضافاتك وبروفايلاتك و«أكمل المشاهدة» من الشاشة تلقائياً، أو أضف رابط أي إضافة Stremio مباشرة.",
+    signInAccountBtn: "تسجيل الدخول بحساب Quern",
+    addAddonBtn: "إضافة مصدر (Addon URL)",
+    continueWatching: "أكمل المشاهدة",
+    viewDetailsBtn: "التفاصيل والمصادر",
+    playBtn: "تشغيل",
+    resumeBtn: "متابعة",
+    loadingCatalogs: "جاري تحميل الكتالوجات…",
+    searchTitle: "البحث الشامل",
+    searchPlaceholder: "ابحث عن أفلام ومسلسلات عبر إضافاتك…",
+    searchBtn: "بحث",
+    searchEmpty: "لم يتم العثور على نتائج. جرّب اسماً آخر.",
+    searchNeedAddons: "أضف إضافة أو سجّل الدخول بحسابك في Quern أولاً لتتمكن من البحث.",
+    libraryTitle: "المكتبة",
+    favoritesTitle: "المفضلة",
+    libraryEmpty: "لا توجد مفضلة أو سجل مشاهدة لهذا البروفايل بعد.",
+    addToFavorites: "إضافة للمكتبة",
+    inFavorites: "في المكتبة",
+    seasonsLabel: "المواسم والحلقات",
+    seasonPrefix: "الموسم",
+    castLabel: "طاقم التمثيل",
+    sourcesTitle: "المصادر المتاحة",
+    loadingSources: "جاري جلب الروابط من إضافاتك…",
+    noSourcesFound: "لم تُرجع الإضافات المفعّلة أي مصادر تشغيل لهذا العمل.",
+    openExternalBtn: "مشغّل خارجي",
+    switchSourceBtn: "المصادر",
+    subtitlesBtn: "الترجمة",
+    subtitlesOff: "إيقاف",
+    subtitlesLocalBtn: "تحميل ملف .SRT / .VTT من الجهاز",
+    subtitlesDelayLabel: "مزامنة الترجمة (التأخير)",
+    subtitlesSizeLabel: "حجم الخط",
+    subtitlesColorLabel: "لون النص",
+    subtitlesBgLabel: "خلفية الترجمة",
+    subtitlesPosLabel: "ارتفاع الترجمة",
+    subtitlesBgBox: "صندوق زجاجي",
+    subtitlesBgShadow: "ظل ناعم",
+    subtitlesBgNone: "بدون خلفية",
+    audioTrackBtn: "الصوت",
+    speedBtn: "السرعة",
+    nextEpisodeBtn: "الحلقة التالية",
+    playerErrorHint:
+      "ترميز هذا البث (مثل MKV أو HEVC أو Dolby) غير مدعوم داخل WebView2. اضغط «مشغّل خارجي» لتشغيله عبر mpv أو VLC.",
+    settingsTitle: "الإعدادات",
+    secAccount: "الحساب والمزامنة",
+    secAddons: "الإضافات والكتالوجات",
+    secPlayback: "التشغيل والمشغّل",
+    secSubtitles: "الترجمة",
+    secHomeLayout: "المظهر والصفحة الرئيسية",
+    secProfiles: "البروفايلات",
+    secSystem: "النظام",
+    languageLabel: "اللغة",
+    languageDesc: "التبديل بين الإنجليزية والعربية (RTL)",
+    uiScaleLabel: "حجم الواجهة",
+    uiScaleDesc: "ضبط حجم الواجهة لشاشات 1080p أو 1440p أو 4K",
+    cardSizeLabel: "حجم بطاقات البوستر",
+    cardCompact: "صغير",
+    cardStandard: "قياسي",
+    cardLarge: "كبير",
+    showHeroLabel: "إظهار البانر الرئيسي في الصفحة الرئيسية",
+    showContinueLabel: "إظهار صف «أكمل المشاهدة»",
+    showRatingsLabel: "إظهار التقييم على البوسترات",
+    prefSubLangLabel: "لغة الترجمة المفضّلة",
+    prefSubLangDesc: "تُختار الترجمة المطابقة تلقائياً عند بدء التشغيل",
+    skipStepLabel: "مقدار التقديم والترجيع",
+    autoNextEpLabel: "تشغيل الحلقة التالية تلقائياً",
+    defaultSpeedLabel: "سرعة التشغيل الافتراضية",
+    preferredPlayerLabel: "المشغّل الافتراضي",
+    playerBuiltin: "المشغّل المدمج (Cinema HUD)",
+    playerExternal: "المشغّل الخارجي (mpv / VLC)",
+    customPlayerPathLabel: "مسار مشغّل خارجي مخصّص (اختياري)",
+    customPlayerPathPlaceholder: "C:\\Program Files\\mpv\\mpv.exe",
+    manageCatalogsTitle: "الكتالوجات الظاهرة في الرئيسية",
+    manageCatalogsDesc: "إخفاء أو إظهار صفوف كتالوجات محددة من إضافاتك المثبّتة",
+    clearHistoryBtn: "مسح سجل المشاهدة (لهذا البروفايل)",
+    accountTitle: "حساب Quern والمزامنة السحابية",
+    accountDesc:
+      "سجّل الدخول بإيميل وكلمة مرور حسابك في Quern لجلب إضافاتك المشفّرة وبروفايلاتك والمفضلة و«أكمل المشاهدة» فوراً — بدون أي تأثير على إعدادات الشاشة (settings_tv).",
+    emailLabel: "البريد الإلكتروني",
+    passwordLabel: "كلمة المرور",
+    signInBtn: "تسجيل الدخول والمزامنة",
+    signingInBtn: "جاري تسجيل الدخول…",
+    syncNowBtn: "مزامنة الآن",
+    syncingBtn: "جاري المزامنة…",
+    signOutBtn: "تسجيل الخروج",
+    signedInAs: "مسجّل الدخول باسم",
+    addonsTitle: "إضافات Stremio المثبّتة",
+    addonsDesc: "الصق رابط manifest لأي إضافة Stremio (مثل https://…/manifest.json أو stremio://…).",
+    addonUrlPlaceholder: "https://example.com/manifest.json",
+    installAddonBtn: "تثبيت الإضافة",
+    installingBtn: "جاري التثبيت…",
+    refreshAddonsBtn: "تحديث الكل",
+    noAddonsInstalled: "لا توجد إضافات مثبّتة بعد. سجّل الدخول لمزامنة إضافات الشاشة أو الصق رابط إضافة بالأعلى.",
+    syncIsolationNote: "إعدادات Windows معزولة تماماً (settings_desktop) ولا تعدّل إعدادات التلفزيون أبداً.",
+    aboutTitle: "حول Quern Windows",
+    licensesBtn: "التراخيص مفتوحة المصدر",
+    bgNames: {
+      crystal_onyx: "كريستال أونيكس",
+      crystal_slate: "كريستال سليت",
+      crystal_silver: "كريستال فضي",
+      crystal_sapphire: "كريستال ياقوت أزرق",
+      crystal_aurora: "كريستال الشفق",
+      crystal_amber: "كريستال كهرماني",
+      midnight: "منتصف الليل",
+      ember: "جمر",
+      aurora: "الشفق",
+      orchid: "أوركيد",
+      tide: "الموج العميق",
+      dune: "كثبان",
+      nebula: "سديم",
+      monsoon: "عاصفة مطر",
+      obsidian: "أوبسيديان",
+    },
+    secProfile: "البروفايل",
+    secAppearance: "المظهر",
+    secLayout: "التخطيط",
+    secIntegrations: "التكاملات",
+    secAdvanced: "متقدّم",
+    secAbout: "حول التطبيق",
+    settingsSearchPlaceholder: "ابحث في الإعدادات…",
+    crystalThemesTitle: "سمات الكريستال",
+    crystalThemesDesc: "اختر إحدى سمات الكريستال الست مع الخلفية وشعار Q المتطابق.",
+    amoledLabel: "أسود نقي AMOLED",
+    amoledDesc: "خلفية وأسطح سوداء نقية #000000 مع الاحتفاظ بلون السمة.",
+    navStyleLabel: "نمط التنقّل",
+    navLeft: "شريط جانبي",
+    navAutoHide: "شريط جانبي يُخفى تلقائياً",
+    navTopBar: "شريط علوي",
+    sidebarAutoHideLabel: "طيّ الشريط الجانبي حتى التمرير",
+    cardXLarge: "كبير جداً",
+    cardShapeLabel: "شكل البطاقات",
+    shapePortrait: "عمودي (2:3)",
+    shapeLandscape: "أفقي (16:9)",
+    shapeSquare: "مربع (1:1)",
+    cardCornerLabel: "زوايا البطاقات",
+    cornerSharp: "حادة",
+    cornerRounded: "دائرية",
+    cornerExtraRounded: "دائرية ناعمة",
+    showLabelsLabel: "إظهار عناوين الأعمال أسفل البوستر",
+    cwSortLabel: "ترتيب «أكمل المشاهدة»",
+    cwSortRecent: "الأحدث مشاهدة",
+    cwSortProgress: "الأكثر تقدّماً",
+    cwSortTitle: "الاسم (أ–ي)",
+    cwActionLabel: "إجراء النقر في «أكمل المشاهدة»",
+    cwActionDetails: "فتح التفاصيل",
+    cwActionResume: "متابعة التشغيل مباشرة",
+    collectionsTitle: "المجموعات",
+    collectionsDesc: "أنشئ مجلدات مخصّصة من كتالوجاتك وثبّتها كصفوف في الرئيسية.",
+    newCollectionPlaceholder: "اسم المجموعة (مثلاً: أفلام الخيال العلمي)",
+    createCollectionBtn: "إنشاء مجموعة",
+    pinnedLabel: "مثبّتة في الرئيسية",
+    pinBtn: "تثبيت في الرئيسية",
+    unpinBtn: "إلغاء التثبيت",
+    addFolderBtn: "إضافة مجلد كتالوج",
+    homeRowOrderTitle: "ترتيب صفوف الرئيسية",
+    homeRowOrderDesc: "رتّب صفوف الكتالوجات والمجموعات المثبّتة في الصفحة الرئيسية.",
+    resetOrderBtn: "إعادة الترتيب الافتراضي",
+    pluginsTitle: "الإضافات البرمجية (Plugins)",
+    pluginsDesc: "أضف مستودعات HTTPS. تعمل الإضافات داخل بيئة معزولة مقصورة على النطاقات المصرّح بها.",
+    pluginsMasterLabel: "تفعيل الإضافات البرمجية",
+    pluginRepoPlaceholder: "https://example.com/plugins.json",
+    addPluginRepoBtn: "إضافة مستودع",
+    pluginBadge: "Plugin",
+    mayNotPlayBadge: "قد لا يعمل",
+    safeModeBannerText: "أعاد Quern التشغيل في الوضع الآمن بعد حدوث مشكلة.",
+    restartNormallyBtn: "إعادة التشغيل بشكل طبيعي",
+    sendReportBtn: "إرسال تقرير",
+    diagnosticReportBtn: "تقرير التشخيص",
+    diagnosticReportTitle: "تقرير التشخيص المنقّح",
+    copyReportBtn: "نسخ التقرير",
+    copiedLabel: "تم النسخ!",
+    backupExportBtn: "تصدير نسخة احتياطية JSON",
+    backupImportBtn: "استيراد نسخة احتياطية JSON",
+    playbackInfoBtn: "معلومات",
+    switchingSourceToast: "جاري التبديل للمصدر التالي…",
+  },
+};

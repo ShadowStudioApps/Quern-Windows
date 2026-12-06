@@ -1,0 +1,861 @@
+use futures::future::join_all;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogExtraDef {
+    pub name: String,
+    #[serde(default)]
+    pub is_required: bool,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogDef {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub media_type: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub extra: Vec<CatalogExtraDef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAddon {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub logo: Option<String>,
+    pub manifest_url: String,
+    pub base_url: String,
+    pub enabled: bool,
+    pub priority: usize,
+    pub types: Vec<String>,
+    pub supports_meta: bool,
+    pub supports_stream: bool,
+    #[serde(default)]
+    pub supports_subtitles: bool,
+    pub catalogs: Vec<CatalogDef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItem {
+    pub id: String,
+    pub media_type: String,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    pub logo_url: Option<String>,
+    pub year: Option<String>,
+    pub rating: Option<String>,
+    pub description: Option<String>,
+    pub genres: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogRow {
+    pub row_id: String,
+    pub title: String,
+    pub addon_name: String,
+    pub media_type: String,
+    pub items: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeItem {
+    pub id: String,
+    pub title: String,
+    pub season: u32,
+    pub episode: u32,
+    pub thumbnail: Option<String>,
+    pub overview: Option<String>,
+    pub released: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDetail {
+    pub id: String,
+    pub media_type: String,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    pub logo_url: Option<String>,
+    pub year: Option<String>,
+    pub rating: Option<String>,
+    pub runtime: Option<String>,
+    pub description: Option<String>,
+    pub genres: Vec<String>,
+    pub cast: Vec<String>,
+    pub episodes: Vec<EpisodeItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamSource {
+    pub addon_id: String,
+    pub addon_name: String,
+    pub title: String,
+    pub description: String,
+    pub url: Option<String>,
+    pub info_hash: Option<String>,
+    pub filename: Option<String>,
+    pub size_label: Option<String>,
+    pub quality_badge: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleTrack {
+    pub id: String,
+    pub url: String,
+    pub lang: String,
+    pub label: String,
+    pub addon_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleCue {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
+pub fn normalize_manifest_url(raw: &str) -> Result<(String, String), String> {
+    let mut trimmed = raw.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Addon URL is empty".to_string());
+    }
+    if trimmed.to_lowercase().starts_with("stremio://") {
+        trimmed = format!("https://{}", &trimmed[10..]);
+    }
+    if !trimmed.to_lowercase().starts_with("http://") && !trimmed.to_lowercase().starts_with("https://") {
+        trimmed = format!("https://{trimmed}");
+    }
+    let manifest_url = if trimmed.ends_with("/manifest.json") || trimmed.contains("/manifest.json?") {
+        trimmed
+    } else {
+        format!("{}/manifest.json", trimmed.trim_end_matches('/'))
+    };
+    let base_url = manifest_url
+        .split('?')
+        .next()
+        .unwrap_or(&manifest_url)
+        .trim_end_matches("/manifest.json")
+        .trim_end_matches('/')
+        .to_string();
+    Ok((manifest_url, base_url))
+}
+
+fn resource_supported(manifest: &Value, target: &str) -> bool {
+    let Some(arr) = manifest["resources"].as_array() else {
+        return false;
+    };
+    arr.iter().any(|r| {
+        if let Some(s) = r.as_str() {
+            s == target
+        } else if let Some(obj) = r.as_object() {
+            obj.get("name").and_then(|v| v.as_str()) == Some(target)
+        } else {
+            false
+        }
+    })
+}
+
+pub async fn fetch_manifest_with_client(
+    client: &Client,
+    raw_url: &str,
+) -> Result<InstalledAddon, String> {
+    let (manifest_url, base_url) = normalize_manifest_url(raw_url)?;
+    let resp = client
+        .get(&manifest_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach addon: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Addon returned HTTP {}", resp.status()));
+    }
+    let root: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid manifest JSON: {e}"))?;
+
+    let id = root["id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Manifest missing id")?
+        .to_string();
+    let name = root["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&id)
+        .to_string();
+    let version = root["version"].as_str().unwrap_or("1.0.0").to_string();
+    let description = root["description"].as_str().unwrap_or_default().to_string();
+    let logo = root["logo"].as_str().map(|s| s.to_string());
+    let types = root["types"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+
+    let catalogs: Vec<CatalogDef> = root["catalogs"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    let cid = c["id"].as_str()?.to_string();
+                    let ctype = c["type"].as_str()?.to_string();
+                    let cname = c["name"].as_str().unwrap_or(&cid).to_string();
+                    let extra = c["extra"]
+                        .as_array()
+                        .map(|ea| {
+                            ea.iter()
+                                .filter_map(|e| {
+                                    Some(CatalogExtraDef {
+                                        name: e["name"].as_str()?.to_string(),
+                                        is_required: e["isRequired"].as_bool().unwrap_or(false),
+                                        options: e["options"]
+                                            .as_array()
+                                            .map(|oa| {
+                                                oa.iter()
+                                                    .filter_map(|o| o.as_str().map(|s| s.to_string()))
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default(),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(CatalogDef {
+                        id: cid,
+                        media_type: ctype,
+                        name: cname,
+                        extra,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(InstalledAddon {
+        id,
+        name,
+        version,
+        description,
+        logo,
+        manifest_url,
+        base_url,
+        enabled: true,
+        priority: 0,
+        types,
+        supports_meta: resource_supported(&root, "meta"),
+        supports_stream: resource_supported(&root, "stream"),
+        supports_subtitles: resource_supported(&root, "subtitles"),
+        catalogs,
+    })
+}
+
+fn parse_meta_item(v: &Value, fallback_type: &str) -> Option<MediaItem> {
+    let id = v["id"].as_str()?.trim().to_string();
+    let title = v["name"]
+        .as_str()
+        .or_else(|| v["title"].as_str())?
+        .trim()
+        .to_string();
+    if id.is_empty() || title.is_empty() {
+        return None;
+    }
+    let media_type = v["type"].as_str().unwrap_or(fallback_type).to_string();
+    let year = v["releaseInfo"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| v["year"].as_u64().map(|y| y.to_string()))
+        .or_else(|| v["year"].as_str().map(|s| s.to_string()));
+    let rating = v["imdbRating"]
+        .as_str()
+        .map(|s| s.to_string())
+        .or_else(|| v["imdbRating"].as_f64().map(|f| format!("{f:.1}")));
+    let genres = v["genres"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|g| g.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+
+    Some(MediaItem {
+        id,
+        media_type,
+        title,
+        poster_url: v["poster"].as_str().map(|s| s.to_string()),
+        backdrop_url: v["background"].as_str().map(|s| s.to_string()),
+        logo_url: v["logo"].as_str().map(|s| s.to_string()),
+        year,
+        rating,
+        description: v["description"].as_str().map(|s| s.to_string()),
+        genres,
+    })
+}
+
+pub async fn fetch_home_rows(
+    client: &Client,
+    addons: &[InstalledAddon],
+    hidden_keys: &HashSet<String>,
+) -> Vec<CatalogRow> {
+    let mut specs: Vec<(String, String, String, String, String)> = Vec::new();
+    let mut enabled: Vec<&InstalledAddon> = addons.iter().filter(|a| a.enabled).collect();
+    enabled.sort_by_key(|a| a.priority);
+
+    for addon in enabled {
+        for cat in &addon.catalogs {
+            let vis_key = format!("{}:{}:{}", addon.id, cat.media_type, cat.id);
+            if hidden_keys.contains(&vis_key) {
+                continue;
+            }
+            let required: Vec<&CatalogExtraDef> = cat.extra.iter().filter(|e| e.is_required).collect();
+            if required.iter().any(|e| e.name == "search") {
+                continue;
+            }
+            let (url, row_title) = if required.is_empty() {
+                (
+                    format!(
+                        "{}/catalog/{}/{}.json",
+                        addon.base_url,
+                        urlencoding::encode(&cat.media_type),
+                        urlencoding::encode(&cat.id)
+                    ),
+                    if cat.name.is_empty() {
+                        format!("{} ({})", addon.name, cat.media_type)
+                    } else {
+                        cat.name.clone()
+                    },
+                )
+            } else if required.iter().all(|e| !e.options.is_empty()) {
+                let first_opt = &required[0].options[0];
+                let extra_seg = required
+                    .iter()
+                    .map(|e| format!("{}={}", e.name, urlencoding::encode(&e.options[0])))
+                    .collect::<Vec<_>>()
+                    .join("&");
+                (
+                    format!(
+                        "{}/catalog/{}/{}/{}.json",
+                        addon.base_url,
+                        urlencoding::encode(&cat.media_type),
+                        urlencoding::encode(&cat.id),
+                        extra_seg
+                    ),
+                    format!("{} · {}", cat.name, first_opt),
+                )
+            } else {
+                continue;
+            };
+            specs.push((vis_key, row_title, addon.name.clone(), cat.media_type.clone(), url));
+        }
+    }
+
+    let futs = specs.into_iter().map(|(row_id, title, addon_name, media_type, url)| {
+        let c = client.clone();
+        async move {
+            let resp = c.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let root: Value = resp.json().await.ok()?;
+            let items: Vec<MediaItem> = root["metas"]
+                .as_array()?
+                .iter()
+                .take(24)
+                .filter_map(|m| parse_meta_item(m, &media_type))
+                .collect();
+            if items.is_empty() {
+                return None;
+            }
+            Some(CatalogRow {
+                row_id,
+                title,
+                addon_name,
+                media_type,
+                items,
+            })
+        }
+    });
+
+    join_all(futs).await.into_iter().flatten().collect()
+}
+
+pub async fn search_addons(
+    client: &Client,
+    addons: &[InstalledAddon],
+    query: &str,
+) -> Vec<MediaItem> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut urls: Vec<(String, String)> = Vec::new();
+    for addon in addons.iter().filter(|a| a.enabled) {
+        for cat in &addon.catalogs {
+            if cat.extra.iter().any(|e| e.name == "search") {
+                let url = format!(
+                    "{}/catalog/{}/{}/search={}.json",
+                    addon.base_url,
+                    urlencoding::encode(&cat.media_type),
+                    urlencoding::encode(&cat.id),
+                    urlencoding::encode(q)
+                );
+                urls.push((url, cat.media_type.clone()));
+            }
+        }
+    }
+
+    let futs = urls.into_iter().map(|(url, mtype)| {
+        let c = client.clone();
+        async move {
+            let resp = c.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let root: Value = resp.json().await.ok()?;
+            let items: Vec<MediaItem> = root["metas"]
+                .as_array()?
+                .iter()
+                .take(20)
+                .filter_map(|m| parse_meta_item(m, &mtype))
+                .collect();
+            Some(items)
+        }
+    });
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for batch in join_all(futs).await.into_iter().flatten() {
+        for item in batch {
+            let key = format!("{}:{}", item.media_type, item.id);
+            if seen.insert(key) {
+                out.push(item);
+            }
+        }
+    }
+    out
+}
+
+pub async fn fetch_meta_detail(
+    client: &Client,
+    addons: &[InstalledAddon],
+    media_type: &str,
+    id: &str,
+) -> Result<MediaDetail, String> {
+    let mut candidates: Vec<&InstalledAddon> = addons
+        .iter()
+        .filter(|a| a.enabled && a.supports_meta)
+        .collect();
+    candidates.sort_by_key(|a| a.priority);
+
+    for addon in candidates {
+        let url = format!(
+            "{}/meta/{}/{}.json",
+            addon.base_url,
+            urlencoding::encode(media_type),
+            urlencoding::encode(id)
+        );
+        if let Ok(resp) = client.get(&url).send().await {
+            if !resp.status().is_success() {
+                continue;
+            }
+            if let Ok(root) = resp.json::<Value>().await {
+                if let Some(meta) = root.get("meta").filter(|v| v.is_object()) {
+                    let title = meta["name"]
+                        .as_str()
+                        .unwrap_or(id)
+                        .to_string();
+                    let episodes: Vec<EpisodeItem> = meta["videos"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|ep| {
+                                    let eid = ep["id"].as_str()?.to_string();
+                                    let season = ep["season"].as_u64().unwrap_or(1) as u32;
+                                    let episode = ep["episode"].as_u64().or_else(|| ep["number"].as_u64()).unwrap_or(1) as u32;
+                                    let etitle = ep["title"]
+                                        .as_str()
+                                        .or_else(|| ep["name"].as_str())
+                                        .unwrap_or("Episode")
+                                        .to_string();
+                                    Some(EpisodeItem {
+                                        id: eid,
+                                        title: etitle,
+                                        season,
+                                        episode,
+                                        thumbnail: ep["thumbnail"].as_str().map(|s| s.to_string()),
+                                        overview: ep["overview"].as_str().map(|s| s.to_string()),
+                                        released: ep["released"].as_str().map(|s| s.chars().take(10).collect()),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    return Ok(MediaDetail {
+                        id: id.to_string(),
+                        media_type: media_type.to_string(),
+                        title,
+                        poster_url: meta["poster"].as_str().map(|s| s.to_string()),
+                        backdrop_url: meta["background"].as_str().map(|s| s.to_string()),
+                        logo_url: meta["logo"].as_str().map(|s| s.to_string()),
+                        year: meta["releaseInfo"]
+                            .as_str()
+                            .map(|s| s.to_string())
+                            .or_else(|| meta["year"].as_u64().map(|y| y.to_string())),
+                        rating: meta["imdbRating"].as_str().map(|s| s.to_string()),
+                        runtime: meta["runtime"].as_str().map(|s| s.to_string()),
+                        description: meta["description"].as_str().map(|s| s.to_string()),
+                        genres: meta["genres"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                            .unwrap_or_default(),
+                        cast: meta["cast"]
+                            .as_array()
+                            .map(|a| a.iter().take(8).filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                            .unwrap_or_default(),
+                        episodes,
+                    });
+                }
+            }
+        }
+    }
+
+    Err("No installed metadata addon returned details for this title".to_string())
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1_073_741_824 {
+        format!("{:.2} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.0} MB", bytes as f64 / 1_048_576.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn detect_quality(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    if lower.contains("2160p") || lower.contains("4k") || lower.contains("uhd") {
+        Some("4K".to_string())
+    } else if lower.contains("1080p") {
+        Some("1080p".to_string())
+    } else if lower.contains("720p") {
+        Some("720p".to_string())
+    } else {
+        None
+    }
+}
+
+pub async fn fetch_streams_for_item(
+    client: &Client,
+    addons: &[InstalledAddon],
+    media_type: &str,
+    stream_id: &str,
+) -> Vec<StreamSource> {
+    let mut candidates: Vec<&InstalledAddon> = addons
+        .iter()
+        .filter(|a| a.enabled && a.supports_stream)
+        .collect();
+    candidates.sort_by_key(|a| a.priority);
+
+    let futs = candidates.into_iter().map(|addon| {
+        let c = client.clone();
+        let addon_id = addon.id.clone();
+        let addon_name = addon.name.clone();
+        let url = format!(
+            "{}/stream/{}/{}.json",
+            addon.base_url,
+            urlencoding::encode(media_type),
+            urlencoding::encode(stream_id)
+        );
+        async move {
+            let resp = c.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let root: Value = resp.json().await.ok()?;
+            let list: Vec<StreamSource> = root["streams"]
+                .as_array()?
+                .iter()
+                .filter_map(|s| {
+                    let stream_url = s["url"].as_str().map(|u| u.to_string());
+                    let info_hash = s["infoHash"].as_str().map(|h| h.to_string());
+                    if stream_url.is_none() && info_hash.is_none() {
+                        return None;
+                    }
+                    let title = s["name"]
+                        .as_str()
+                        .unwrap_or(&addon_name)
+                        .replace('\n', " ")
+                        .trim()
+                        .to_string();
+                    let description = s["description"]
+                        .as_str()
+                        .or_else(|| s["title"].as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    let hints = &s["behaviorHints"];
+                    let filename = hints["filename"].as_str().map(|f| f.to_string());
+                    let size_label = hints["videoSize"].as_u64().map(format_bytes);
+                    let combined = format!("{title} {description} {}", filename.as_deref().unwrap_or(""));
+                    let quality_badge = detect_quality(&combined);
+                    Some(StreamSource {
+                        addon_id: addon_id.clone(),
+                        addon_name: addon_name.clone(),
+                        title,
+                        description,
+                        url: stream_url,
+                        info_hash,
+                        filename,
+                        size_label,
+                        quality_badge,
+                    })
+                })
+                .collect();
+            Some(list)
+        }
+    });
+
+    join_all(futs).await.into_iter().flatten().flatten().collect()
+}
+
+fn friendly_lang_name(code: &str) -> String {
+    match code.trim().to_lowercase().as_str() {
+        "ara" | "ar" | "arabic" => "العربية (Arabic)".to_string(),
+        "eng" | "en" | "english" => "English".to_string(),
+        "fre" | "fra" | "fr" => "Français".to_string(),
+        "spa" | "es" => "Español".to_string(),
+        "ger" | "deu" | "de" => "Deutsch".to_string(),
+        "tur" | "tr" => "Türkçe".to_string(),
+        "ita" | "it" => "Italiano".to_string(),
+        "por" | "pt" | "pob" => "Português".to_string(),
+        "rus" | "ru" => "Русский".to_string(),
+        "jpn" | "ja" => "日本語".to_string(),
+        "kor" | "ko" => "한국어".to_string(),
+        other => other.to_uppercase(),
+    }
+}
+
+pub fn looks_like_subtitle_addon(addon: &InstalledAddon) -> bool {
+    if addon.supports_subtitles {
+        return true;
+    }
+    let name_l = addon.name.to_lowercase();
+    let id_l = addon.id.to_lowercase();
+    name_l.contains("sub")
+        || id_l.contains("sub")
+        || (!addon.supports_meta && !addon.supports_stream && addon.catalogs.is_empty())
+}
+
+pub async fn fetch_subtitles_for_item(
+    client: &Client,
+    addons: &[InstalledAddon],
+    media_type: &str,
+    stream_id: &str,
+    preferred_lang: &str,
+) -> Vec<SubtitleTrack> {
+    let mut candidates: Vec<&InstalledAddon> = addons
+        .iter()
+        .filter(|a| a.enabled && looks_like_subtitle_addon(a))
+        .collect();
+    candidates.sort_by_key(|a| a.priority);
+
+    let futs = candidates.into_iter().map(|addon| {
+        let c = client.clone();
+        let addon_name = addon.name.clone();
+        let url = format!(
+            "{}/subtitles/{}/{}.json",
+            addon.base_url,
+            urlencoding::encode(media_type),
+            urlencoding::encode(stream_id)
+        );
+        async move {
+            let resp = c.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let root: Value = resp.json().await.ok()?;
+            let list: Vec<SubtitleTrack> = root["subtitles"]
+                .as_array()?
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let sub_url = s["url"].as_str()?.trim().to_string();
+                    if sub_url.is_empty() {
+                        return None;
+                    }
+                    let lang = s["lang"].as_str().unwrap_or("und").trim().to_string();
+                    let id = s["id"]
+                        .as_str()
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| format!("{addon_name}_{lang}_{i}"));
+                    Some(SubtitleTrack {
+                        id,
+                        url: sub_url,
+                        label: friendly_lang_name(&lang),
+                        lang,
+                        addon_name: addon_name.clone(),
+                    })
+                })
+                .collect();
+            Some(list)
+        }
+    });
+
+    let mut all: Vec<SubtitleTrack> = join_all(futs).await.into_iter().flatten().flatten().collect();
+    let pref = preferred_lang.to_lowercase();
+    all.sort_by_key(|s| {
+        let l = s.lang.to_lowercase();
+        let is_pref = (pref == "ar" && (l == "ara" || l == "ar" || l.contains("arab")))
+            || (pref == "en" && (l == "eng" || l == "en" || l.contains("eng")));
+        let is_ar = l == "ara" || l == "ar";
+        let is_en = l == "eng" || l == "en";
+        if is_pref {
+            0
+        } else if is_ar {
+            1
+        } else if is_en {
+            2
+        } else {
+            3
+        }
+    });
+    all
+}
+
+fn decode_subtitle_bytes(bytes: &[u8]) -> String {
+    // Handle UTF-8 BOM
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&bytes[3..]).to_string();
+    }
+    // Handle UTF-16 LE/BE BOM
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let (cow, _, _) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
+        return cow.into_owned();
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (cow, _, _) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
+        return cow.into_owned();
+    }
+    // Try strict UTF-8 first
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    // Fallback to Windows-1256 (standard legacy Arabic SRT encoding)
+    let (cow, _, _) = encoding_rs::WINDOWS_1256.decode(bytes);
+    cow.into_owned()
+}
+
+fn parse_timestamp_sec(raw: &str) -> Option<f64> {
+    let clean = raw.trim().replace(',', ".");
+    let parts: Vec<&str> = clean.split(':').collect();
+    match parts.len() {
+        3 => {
+            let h: f64 = parts[0].trim().parse().ok()?;
+            let m: f64 = parts[1].trim().parse().ok()?;
+            let s: f64 = parts[2].trim().split_whitespace().next()?.parse().ok()?;
+            Some(h * 3600.0 + m * 60.0 + s)
+        }
+        2 => {
+            let m: f64 = parts[0].trim().parse().ok()?;
+            let s: f64 = parts[1].trim().split_whitespace().next()?.parse().ok()?;
+            Some(m * 60.0 + s)
+        }
+        _ => None,
+    }
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    let mut in_brace = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            '{' => in_brace = true,
+            '}' => in_brace = false,
+            _ if !in_tag && !in_brace => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .trim()
+        .to_string()
+}
+
+pub fn parse_srt_or_vtt(raw_text: &str) -> Vec<SubtitleCue> {
+    let normalized = raw_text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut cues = Vec::new();
+    let lines: Vec<&str> = normalized.lines().collect();
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i].trim();
+        if let Some(arrow_pos) = line.find("-->") {
+            let start_part = &line[..arrow_pos];
+            let end_part = &line[arrow_pos + 3..];
+            if let (Some(start_sec), Some(end_sec)) =
+                (parse_timestamp_sec(start_part), parse_timestamp_sec(end_part))
+            {
+                i += 1;
+                let mut text_lines = Vec::new();
+                while i < lines.len() && !lines[i].trim().is_empty() {
+                    let cleaned = strip_html_tags(lines[i]);
+                    if !cleaned.is_empty() {
+                        text_lines.push(cleaned);
+                    }
+                    i += 1;
+                }
+                if !text_lines.is_empty() && end_sec > start_sec {
+                    cues.push(SubtitleCue {
+                        start_sec,
+                        end_sec,
+                        text: text_lines.join("\n"),
+                    });
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    cues
+}
+
+pub async fn fetch_and_parse_subtitle(client: &Client, url: &str) -> Result<Vec<SubtitleCue>, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch subtitle: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Subtitle host returned HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("Failed reading subtitle: {e}"))?;
+    let text = decode_subtitle_bytes(&bytes);
+    let cues = parse_srt_or_vtt(&text);
+    if cues.is_empty() {
+        return Err("No valid subtitle cues found in file".to_string());
+    }
+    Ok(cues)
+}
