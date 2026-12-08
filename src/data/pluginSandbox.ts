@@ -201,7 +201,7 @@ export async function runPluginsForMedia(
 
   const targets: { repo: PluginRepository; plugin: PluginItem }[] = [];
   for (const repo of [...repos].sort((a, b) => a.order - b.order)) {
-    if (!repo.enabled || !repo.acceptedAt) continue;
+    if (!repo.enabled || repo.unresolved || !repo.acceptedAt) continue;
     for (const plugin of [...repo.plugins].sort((a, b) => a.order - b.order)) {
       if (!plugin.enabled || plugin.autoDisabled) continue;
       if (!plugin.types.includes(request.type)) continue;

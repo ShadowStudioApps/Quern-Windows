@@ -28,6 +28,14 @@ import {
 } from "lucide-react";
 import { CRYSTAL_THEMES, AppThemePreset } from "../data/themes";
 import {
+  applyAddonOrder,
+  setCollectionPinned,
+  setHiddenCatalogKey,
+  upsertById,
+  upsertCollectionFolder,
+} from "../data/stateReplay";
+import {
+  accountDelete,
   accountSignIn,
   accountSignOut,
   accountSyncNow,
@@ -36,6 +44,8 @@ import {
   importStateBackup,
   installAddonUrl,
   installPluginRepo,
+  recordPluginRepoDeletion,
+  recordProgressDeletions,
   refreshAllAddons,
   refreshPluginRepos,
 } from "../data/storage";
@@ -138,7 +148,10 @@ export function SettingsView({
   strings: QuernStrings;
   initialSection?: SettingsSection;
   openDiagnosticsOnMount?: boolean;
-  onUpdateState: (updater: (prev: DesktopState) => DesktopState) => void;
+  onUpdateState: (
+    updater: (prev: DesktopState) => DesktopState,
+    onFirstApply?: (prev: DesktopState, next: DesktopState) => void
+  ) => void;
   onAccountSynced: (nextAccount: PublicAccountState, nextState: DesktopState) => void;
   onAddonsChanged: () => void;
   onRestartNormally: () => void;
@@ -159,6 +172,8 @@ export function SettingsView({
   const [password, setPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [signOutModal, setSignOutModal] = useState<"closed" | "confirm" | "save_failed">("closed");
+  const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0);
 
   // Addon form
   const [addonUrl, setAddonUrl] = useState("");
@@ -222,9 +237,13 @@ export function SettingsView({
       const res = await accountSignIn(email, password);
       setPassword("");
       onAccountSynced(res.account, res.state);
+      const errs = res.sectionErrors ?? [];
       setAuthMsg({
-        ok: true,
-        text: `${strings.signedInAs} ${res.account.email} (${res.state.addons.length} addons, ${res.state.profiles.length} profiles)`,
+        ok: errs.length === 0,
+        text:
+          errs.length === 0
+            ? `${strings.signedInAs} ${res.account.email} (${res.state.addons.length} addons, ${res.state.profiles.length} profiles)`
+            : `${strings.signedInAs} ${res.account.email} — partial sync errors: ${errs.join("; ")}`,
       });
     } catch (e) {
       setAuthMsg({ ok: false, text: String(e) });
@@ -239,9 +258,13 @@ export function SettingsView({
     try {
       const res = await accountSyncNow();
       onAccountSynced(res.account, res.state);
+      const errs = res.sectionErrors ?? [];
       setAuthMsg({
-        ok: true,
-        text: `Synced (${res.state.addons.length} addons, ${res.state.collections.length} collections, ${res.state.pluginRepos.length} plugin repos)`,
+        ok: errs.length === 0,
+        text:
+          errs.length === 0
+            ? `Synced (${res.state.addons.length} addons, ${res.state.collections.length} collections, ${res.state.pluginRepos.length} plugin repos)`
+            : `Synced with errors: ${errs.join("; ")}`,
       });
     } catch (e) {
       setAuthMsg({ ok: false, text: String(e) });
@@ -250,10 +273,37 @@ export function SettingsView({
     }
   };
 
-  const handleSignOut = async () => {
-    const res = await accountSignOut();
-    onAccountSynced(res.account, res.state);
+  const handleSignOut = async (force: boolean) => {
+    setAuthBusy(true);
     setAuthMsg(null);
+    try {
+      const res = await accountSignOut(force);
+      setSignOutModal("closed");
+      onAccountSynced(res.account, res.state);
+    } catch {
+      if (!force) {
+        setSignOutModal("save_failed");
+      } else {
+        setSignOutModal("closed");
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const res = await accountDelete();
+      setDeleteStep(0);
+      onAccountSynced(res.account, res.state);
+    } catch (e) {
+      setDeleteStep(0);
+      setAuthMsg({ ok: false, text: String(e) });
+    } finally {
+      setAuthBusy(false);
+    }
   };
 
   const handleInstallAddon = async () => {
@@ -263,7 +313,7 @@ export function SettingsView({
     try {
       const nextState = await installAddonUrl(addonUrl.trim());
       setAddonUrl("");
-      onUpdateState(() => nextState);
+      onUpdateState((prev) => ({ ...prev, addons: nextState.addons }));
       onAddonsChanged();
       setAddonMsg({ ok: true, text: `Installed (${nextState.addons.length} total addons)` });
     } catch (e) {
@@ -278,7 +328,7 @@ export function SettingsView({
     setAddonMsg(null);
     try {
       const nextState = await refreshAllAddons();
-      onUpdateState(() => nextState);
+      onUpdateState((prev) => ({ ...prev, addons: nextState.addons }));
       onAddonsChanged();
       setAddonMsg({ ok: true, text: `Refreshed ${nextState.addons.length} addons` });
     } catch (e) {
@@ -295,7 +345,7 @@ export function SettingsView({
     try {
       const nextState = await installPluginRepo(pluginUrl.trim());
       setPluginUrl("");
-      onUpdateState(() => nextState);
+      onUpdateState((prev) => ({ ...prev, pluginRepos: nextState.pluginRepos }));
       setPluginMsg({ ok: true, text: `Added repository (${nextState.pluginRepos.length} total)` });
     } catch (e) {
       setPluginMsg({ ok: false, text: String(e) });
@@ -309,7 +359,7 @@ export function SettingsView({
     setPluginMsg(null);
     try {
       const nextState = await refreshPluginRepos();
-      onUpdateState(() => nextState);
+      onUpdateState((prev) => ({ ...prev, pluginRepos: nextState.pluginRepos }));
       setPluginMsg({ ok: true, text: `Refreshed ${nextState.pluginRepos.length} repositories` });
     } catch (e) {
       setPluginMsg({ ok: false, text: String(e) });
@@ -348,13 +398,14 @@ export function SettingsView({
 
   const moveAddon = (idx: number, delta: number) => {
     const target = idx + delta;
-    if (target < 0 || target >= state.addons.length) return;
-    onUpdateState((prev) => {
-      const copy = [...prev.addons];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(target, 0, moved);
-      return { ...prev, addons: copy.map((a, i) => ({ ...a, priority: i })) };
-    });
+    if (idx < 0 || target < 0 || idx >= state.addons.length || target >= state.addons.length) return;
+    const targetUrls = state.addons.map((a) => a.manifestUrl);
+    const [moved] = targetUrls.splice(idx, 1);
+    targetUrls.splice(target, 0, moved);
+    onUpdateState((prev) => ({
+      ...prev,
+      addons: applyAddonOrder(prev.addons, targetUrls),
+    }));
     onAddonsChanged();
   };
 
@@ -455,7 +506,7 @@ export function SettingsView({
     if (!name) return;
     const id = `col_${Date.now().toString(36)}`;
     const next: HomeCollection = { id, name, pinned: true, folders: [] };
-    onUpdateState((prev) => ({ ...prev, collections: [...prev.collections, next] }));
+    onUpdateState((prev) => ({ ...prev, collections: upsertById(prev.collections, next) }));
     setNewColName("");
   };
 
@@ -570,9 +621,13 @@ export function SettingsView({
                         <RefreshCw size={15} />
                         <span>{authBusy ? strings.syncingBtn : strings.syncNowBtn}</span>
                       </button>
-                      <button className="q-btn danger" disabled={authBusy} onClick={() => void handleSignOut()}>
+                      <button className="q-btn danger" disabled={authBusy} onClick={() => setSignOutModal("confirm")}>
                         <LogOut size={15} />
                         <span>{strings.signOutBtn}</span>
+                      </button>
+                      <button className="q-btn danger" disabled={authBusy} onClick={() => setDeleteStep(1)}>
+                        <Trash2 size={15} />
+                        <span>{strings.deleteAccountBtn}</span>
                       </button>
                     </div>
                   </div>
@@ -701,12 +756,23 @@ export function SettingsView({
               <div>
                 <button
                   className="q-btn danger"
-                  onClick={() =>
-                    onUpdateState((prev) => ({
-                      ...prev,
-                      progress: prev.progress.filter((pr) => pr.profileId !== activeProfile.id),
-                    }))
-                  }
+                  onClick={() => {
+                    const profileId = activeProfile.id;
+                    onUpdateState(
+                      (prev) => ({
+                        ...prev,
+                        progress: prev.progress.filter((pr) => pr.profileId !== profileId),
+                      }),
+                      (prev) => {
+                        if (account.isSignedIn) {
+                          const removed: [string, string][] = prev.progress
+                            .filter((pr) => pr.profileId === profileId)
+                            .map((pr) => [pr.profileId, pr.contentId]);
+                          void recordProgressDeletions(removed);
+                        }
+                      }
+                    );
+                  }}
                 >
                   <Trash2 size={14} />
                   <span>{strings.clearHistoryBtn}</span>
@@ -870,9 +936,11 @@ export function SettingsView({
                                 onChange={(show) => {
                                   onUpdateState((prev) => ({
                                     ...prev,
-                                    hiddenCatalogKeys: show
-                                      ? prev.hiddenCatalogKeys.filter((k) => k !== cat.key)
-                                      : [...prev.hiddenCatalogKeys, cat.key],
+                                    hiddenCatalogKeys: setHiddenCatalogKey(
+                                      prev.hiddenCatalogKeys,
+                                      cat.key,
+                                      !show
+                                    ),
                                   }));
                                   onAddonsChanged();
                                 }}
@@ -964,14 +1032,15 @@ export function SettingsView({
                                 <button
                                   className="q-btn primary"
                                   style={{ padding: "5px 12px", fontSize: 12 }}
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const acceptedAt = Date.now();
                                     onUpdateState((prev) => ({
                                       ...prev,
                                       pluginRepos: prev.pluginRepos.map((r) =>
-                                        r.id === repo.id ? { ...r, acceptedAt: Date.now() } : r
+                                        r.id === repo.id ? { ...r, acceptedAt } : r
                                       ),
-                                    }))
-                                  }
+                                    }));
+                                  }}
                                 >
                                   Confirm Hosts
                                 </button>
@@ -990,12 +1059,15 @@ export function SettingsView({
                               <button
                                 className="q-btn danger"
                                 style={{ padding: "6px 8px" }}
-                                onClick={() =>
+                                onClick={() => {
+                                  if (account.isSignedIn) {
+                                    void recordPluginRepoDeletion(repo.id);
+                                  }
                                   onUpdateState((prev) => ({
                                     ...prev,
                                     pluginRepos: prev.pluginRepos.filter((r) => r.id !== repo.id),
-                                  }))
-                                }
+                                  }));
+                                }}
                               >
                                 <Trash2 size={14} />
                               </button>
@@ -1446,14 +1518,13 @@ export function SettingsView({
                         <button
                           className="q-btn"
                           style={{ padding: "5px 10px", fontSize: 12 }}
-                          onClick={() =>
+                          onClick={() => {
+                            const nextPinned = !col.pinned;
                             onUpdateState((prev) => ({
                               ...prev,
-                              collections: prev.collections.map((c) =>
-                                c.id === col.id ? { ...c, pinned: !c.pinned } : c
-                              ),
-                            }))
-                          }
+                              collections: setCollectionPinned(prev.collections, col.id, nextPinned),
+                            }));
+                          }}
                         >
                           <Pin size={13} />
                           <span>{col.pinned ? strings.unpinBtn : strings.pinBtn}</span>
@@ -1520,24 +1591,15 @@ export function SettingsView({
                           if (!catKey) return;
                           const cat = allCatalogEntries.find((x) => x.key === catKey);
                           if (!cat) return;
+                          const newFolder = {
+                            id: `fld_${Date.now().toString(36)}`,
+                            title: cat.label,
+                            source: "CATALOG" as const,
+                            sourceId: cat.key,
+                          };
                           onUpdateState((prev) => ({
                             ...prev,
-                            collections: prev.collections.map((c) =>
-                              c.id === col.id
-                                ? {
-                                    ...c,
-                                    folders: [
-                                      ...c.folders,
-                                      {
-                                        id: `fld_${Date.now().toString(36)}`,
-                                        title: cat.label,
-                                        source: "CATALOG",
-                                        sourceId: cat.key,
-                                      },
-                                    ],
-                                  }
-                                : c
-                            ),
+                            collections: upsertCollectionFolder(prev.collections, col.id, newFolder),
                           }));
                         }}
                       >
@@ -1852,12 +1914,23 @@ export function SettingsView({
                 </button>
                 <button
                   className="q-btn danger"
-                  onClick={() =>
-                    onUpdateState((prev) => ({
-                      ...prev,
-                      progress: prev.progress.filter((pr) => pr.profileId !== activeProfile.id),
-                    }))
-                  }
+                  onClick={() => {
+                    const profileId = activeProfile.id;
+                    onUpdateState(
+                      (prev) => ({
+                        ...prev,
+                        progress: prev.progress.filter((pr) => pr.profileId !== profileId),
+                      }),
+                      (prev) => {
+                        if (account.isSignedIn) {
+                          const removed: [string, string][] = prev.progress
+                            .filter((pr) => pr.profileId === profileId)
+                            .map((pr) => [pr.profileId, pr.contentId]);
+                          void recordProgressDeletions(removed);
+                        }
+                      }
+                    );
+                  }}
                 >
                   <Trash2 size={14} />
                   <span>{strings.clearHistoryBtn}</span>
@@ -1997,6 +2070,62 @@ export function SettingsView({
             >
               {diagText}
             </pre>
+          </div>
+        </div>
+      )}
+
+      {/* Sign Out Confirmation & Offline Fallback Modal */}
+      {signOutModal !== "closed" && (
+        <div className="q-modal-backdrop" onClick={() => !authBusy && setSignOutModal("closed")}>
+          <div className="q-modal" style={{ width: "min(480px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+            <h3 className="q-serif-title" style={{ fontSize: 20, marginBottom: 10 }}>
+              {strings.signOutConfirmTitle}
+            </h3>
+            <p style={{ margin: "0 0 18px", fontSize: 13.5, lineHeight: 1.65, color: "#cbd5e1" }}>
+              {signOutModal === "save_failed" ? strings.signOutSaveFailedBody : strings.signOutConfirmBody}
+            </p>
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button className="q-btn" disabled={authBusy} onClick={() => setSignOutModal("closed")}>
+                {strings.cancelBtn}
+              </button>
+              {signOutModal === "save_failed" ? (
+                <button className="q-btn danger" disabled={authBusy} onClick={() => void handleSignOut(true)}>
+                  {strings.signOutAnywayBtn}
+                </button>
+              ) : (
+                <button className="q-btn danger" disabled={authBusy} onClick={() => void handleSignOut(false)}>
+                  {strings.signOutBtn}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Account Double-Confirmation Modal */}
+      {deleteStep > 0 && (
+        <div className="q-modal-backdrop" onClick={() => !authBusy && setDeleteStep(0)}>
+          <div className="q-modal" style={{ width: "min(480px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+            <h3 className="q-serif-title" style={{ fontSize: 20, marginBottom: 10, color: "#fca5a5" }}>
+              {deleteStep === 1 ? strings.deleteAccountStep1Title : strings.deleteAccountStep2Title}
+            </h3>
+            <p style={{ margin: "0 0 18px", fontSize: 13.5, lineHeight: 1.65, color: "#cbd5e1" }}>
+              {deleteStep === 1 ? strings.deleteAccountStep1Body : strings.deleteAccountStep2Body}
+            </p>
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <button className="q-btn" disabled={authBusy} onClick={() => setDeleteStep(0)}>
+                {strings.cancelBtn}
+              </button>
+              {deleteStep === 1 ? (
+                <button className="q-btn danger" disabled={authBusy} onClick={() => setDeleteStep(2)}>
+                  {strings.deleteAccountContinueBtn}
+                </button>
+              ) : (
+                <button className="q-btn danger" disabled={authBusy} onClick={() => void handleDeleteAccount()}>
+                  {strings.deleteAccountConfirmBtn}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

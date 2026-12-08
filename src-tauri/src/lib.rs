@@ -4,9 +4,15 @@ mod crypto;
 mod mpv_player;
 mod plugins;
 mod stability;
+mod sync;
 
-use account::{
-    clear_session, load_session, pull_account_sections, sign_in_email_password, PublicAccountState,
+use account::{load_session, sign_in_email_password, PublicAccountState, SUPABASE_URL};
+use sync::{
+    clear_tombstones_for_live_items, delete_account_remote, push_pending_sections_locked,
+    record_favorite_deletion as sync_record_favorite_deletion,
+    record_plugin_repo_deletion as sync_record_plugin_repo_deletion,
+    record_progress_deletions as sync_record_progress_deletions, sign_out_with_flush,
+    sync_all_two_way_locked,
 };
 use addons::{
     fetch_and_parse_subtitle, fetch_home_rows, fetch_manifest_with_client, fetch_meta_detail,
@@ -38,7 +44,15 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex as AsyncMutex;
+
+static STATE_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+
+fn state_lock() -> &'static AsyncMutex<()> {
+    STATE_LOCK.get_or_init(|| AsyncMutex::new(()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -340,6 +354,8 @@ pub struct DesktopRuntimeInfo {
 pub struct AccountSyncResult {
     pub account: PublicAccountState,
     pub state: DesktopState,
+    pub state_changed: bool,
+    pub section_errors: Vec<String>,
 }
 
 fn state_dir() -> PathBuf {
@@ -427,8 +443,48 @@ fn load_desktop_state() -> DesktopState {
 }
 
 #[tauri::command]
-fn save_desktop_state(state: DesktopState) -> Result<(), String> {
+async fn save_desktop_state(state: DesktopState) -> Result<(), String> {
+    let _guard = state_lock().lock().await;
+    let dir = state_dir();
+    if load_session(&dir).is_some() {
+        clear_tombstones_for_live_items(&dir, &state);
+    }
     write_state_to_disk(&state)
+}
+
+#[tauri::command]
+async fn record_favorite_deletion(
+    profile_id: String,
+    content_id: String,
+    deleted_at: Option<u64>,
+) -> Result<(), String> {
+    let _guard = state_lock().lock().await;
+    let dir = state_dir();
+    if load_session(&dir).is_some() {
+        let current = read_state_from_disk();
+        sync_record_favorite_deletion(&dir, &current, &profile_id, &content_id, deleted_at);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn record_progress_deletions(items: Vec<(String, String)>) -> Result<(), String> {
+    let _guard = state_lock().lock().await;
+    let dir = state_dir();
+    if load_session(&dir).is_some() {
+        sync_record_progress_deletions(&dir, &items);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn record_plugin_repo_deletion(repo_id: String) -> Result<(), String> {
+    let _guard = state_lock().lock().await;
+    let dir = state_dir();
+    if load_session(&dir).is_some() {
+        sync_record_plugin_repo_deletion(&dir, &repo_id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -462,99 +518,142 @@ fn get_account_state() -> PublicAccountState {
     }
 }
 
-fn apply_pulled_account_data(state: &mut DesktopState, pulled: account::PulledAccountData) {
-    if let Some(addons) = pulled.addons {
-        state.addons = addons;
-    }
-    if let Some(hidden) = pulled.hidden_catalog_keys {
-        state.hidden_catalog_keys = hidden;
-    }
-    if let Some(order) = pulled.home_row_order {
-        state.home_row_order = order;
-    }
-    if let Some(profiles) = pulled.profiles {
-        state.profiles = profiles;
-        if !state.profiles.iter().any(|p| p.id == state.active_profile_id) {
-            state.active_profile_id = state.profiles[0].id.clone();
-        }
-    }
-    if let Some(favs) = pulled.favorites {
-        state.favorites = favs;
-    }
-    if let Some(prog) = pulled.progress {
-        state.progress = prog;
-    }
-    if let Some(cols) = pulled.collections {
-        state.collections = cols;
-    }
-    if let Some(repos) = pulled.plugin_repos {
-        state.plugin_repos = repos;
-    }
-    if let Some(theme) = pulled.shared_theme {
-        state.theme = theme;
-    }
-    state.last_sync_at = now_ms();
-}
-
 #[tauri::command]
 async fn account_sign_in(email: String, password: String) -> Result<AccountSyncResult, String> {
     let dir = state_dir();
     let client = http_client();
-    let session = sign_in_email_password(&client, &dir, email, password).await?;
-    let pulled = pull_account_sections(&client, &dir).await?;
+    let _ = sign_in_email_password(&client, &dir, email, password).await?;
 
-    let mut state = read_state_from_disk();
-    apply_pulled_account_data(&mut state, pulled);
-    write_state_to_disk(&state)?;
+    let outcome = sync_all_two_way_locked(
+        SUPABASE_URL,
+        &client,
+        &dir,
+        env!("CARGO_PKG_VERSION"),
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+    )
+    .await?;
 
     Ok(AccountSyncResult {
         account: PublicAccountState {
             is_signed_in: true,
-            email: session.email,
-            user_id: session.user_id,
-            last_sync_at: state.last_sync_at,
-            synced_addons_count: state.addons.len(),
-            synced_profiles_count: state.profiles.len(),
+            email: outcome.session.email,
+            user_id: outcome.session.user_id,
+            last_sync_at: outcome.state.last_sync_at,
+            synced_addons_count: outcome.state.addons.len(),
+            synced_profiles_count: outcome.state.profiles.len(),
         },
-        state,
+        state: outcome.state,
+        state_changed: outcome.state_changed,
+        section_errors: outcome.section_errors,
     })
 }
 
 #[tauri::command]
 async fn account_sync_now() -> Result<AccountSyncResult, String> {
     let dir = state_dir();
-    let session = load_session(&dir).ok_or("Not signed in")?;
     let client = http_client();
-    let pulled = pull_account_sections(&client, &dir).await?;
-
-    let mut state = read_state_from_disk();
-    apply_pulled_account_data(&mut state, pulled);
-    write_state_to_disk(&state)?;
+    let outcome = sync_all_two_way_locked(
+        SUPABASE_URL,
+        &client,
+        &dir,
+        env!("CARGO_PKG_VERSION"),
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+    )
+    .await?;
 
     Ok(AccountSyncResult {
         account: PublicAccountState {
             is_signed_in: true,
-            email: session.email,
-            user_id: session.user_id,
-            last_sync_at: state.last_sync_at,
-            synced_addons_count: state.addons.len(),
-            synced_profiles_count: state.profiles.len(),
+            email: outcome.session.email,
+            user_id: outcome.session.user_id,
+            last_sync_at: outcome.state.last_sync_at,
+            synced_addons_count: outcome.state.addons.len(),
+            synced_profiles_count: outcome.state.profiles.len(),
         },
-        state,
+        state: outcome.state,
+        state_changed: outcome.state_changed,
+        section_errors: outcome.section_errors,
     })
 }
 
 #[tauri::command]
-fn account_sign_out() -> Result<AccountSyncResult, String> {
-    clear_session(&state_dir());
-    // Clear synced plugin repos & account-tied data per v1.11.0 spec
-    let mut state = read_state_from_disk();
-    state.plugin_repos.clear();
-    state.last_sync_at = 0;
-    write_state_to_disk(&state)?;
+async fn account_push_pending() -> Result<AccountSyncResult, String> {
+    let dir = state_dir();
+    let client = http_client();
+    let outcome = push_pending_sections_locked(
+        SUPABASE_URL,
+        &client,
+        &dir,
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+    )
+    .await?;
+
+    Ok(AccountSyncResult {
+        account: PublicAccountState {
+            is_signed_in: true,
+            email: outcome.session.email,
+            user_id: outcome.session.user_id,
+            last_sync_at: outcome.state.last_sync_at,
+            synced_addons_count: outcome.state.addons.len(),
+            synced_profiles_count: outcome.state.profiles.len(),
+        },
+        state: outcome.state,
+        state_changed: outcome.state_changed,
+        section_errors: outcome.section_errors,
+    })
+}
+
+#[tauri::command]
+async fn account_sign_out(force: Option<bool>) -> Result<AccountSyncResult, String> {
+    let dir = state_dir();
+    let client = http_client();
+    sign_out_with_flush(
+        &client,
+        &dir,
+        state_lock(),
+        read_state_from_disk,
+        force.unwrap_or(false),
+    )
+    .await?;
+
+    // Clear local account data under STATE_LOCK (device_id stays preserved in sync_meta.json)
+    let _guard = state_lock().lock().await;
+    let prev = read_state_from_disk();
+    let mut reset = DesktopState::default();
+    reset.language = prev.language;
+    write_state_to_disk(&reset)?;
+
     Ok(AccountSyncResult {
         account: PublicAccountState::default(),
-        state,
+        state: reset,
+        state_changed: true,
+        section_errors: Vec::new(),
+    })
+}
+
+#[tauri::command]
+async fn account_delete() -> Result<AccountSyncResult, String> {
+    let dir = state_dir();
+    let client = http_client();
+    delete_account_remote(&client, &dir, state_lock()).await?;
+
+    let _guard = state_lock().lock().await;
+    let prev = read_state_from_disk();
+    let mut reset = DesktopState::default();
+    reset.language = prev.language;
+    write_state_to_disk(&reset)?;
+
+    Ok(AccountSyncResult {
+        account: PublicAccountState::default(),
+        state: reset,
+        state_changed: true,
+        section_errors: Vec::new(),
     })
 }
 
@@ -562,6 +661,7 @@ fn account_sign_out() -> Result<AccountSyncResult, String> {
 async fn install_addon_url(manifest_url: String) -> Result<DesktopState, String> {
     let client = http_client();
     let mut addon = fetch_manifest_with_client(&client, &manifest_url).await?;
+    let _guard = state_lock().lock().await;
     let mut state = read_state_from_disk();
     if let Some(existing) = state.addons.iter_mut().find(|a| a.manifest_url == addon.manifest_url) {
         addon.enabled = existing.enabled;
@@ -578,8 +678,11 @@ async fn install_addon_url(manifest_url: String) -> Result<DesktopState, String>
 #[tauri::command]
 async fn refresh_all_addons() -> Result<DesktopState, String> {
     let client = http_client();
-    let mut state = read_state_from_disk();
-    let futs = state.addons.iter().map(|existing| {
+    let existing_addons = {
+        let _guard = state_lock().lock().await;
+        read_state_from_disk().addons
+    };
+    let futs = existing_addons.iter().map(|existing| {
         let c = client.clone();
         let ex = existing.clone();
         async move {
@@ -593,7 +696,10 @@ async fn refresh_all_addons() -> Result<DesktopState, String> {
             }
         }
     });
-    state.addons = join_all(futs).await;
+    let refreshed = join_all(futs).await;
+    let _guard = state_lock().lock().await;
+    let mut state = read_state_from_disk();
+    state.addons = refreshed;
     write_state_to_disk(&state)?;
     Ok(state)
 }
@@ -874,6 +980,7 @@ fn open_in_external_player(
 async fn install_plugin_repo(manifest_url: String) -> Result<DesktopState, String> {
     let client = http_client();
     let mut repo = fetch_and_validate_repo_manifest(&client, &manifest_url, now_ms()).await?;
+    let _guard = state_lock().lock().await;
     let mut state = read_state_from_disk();
     if let Some(existing) = state.plugin_repos.iter_mut().find(|r| r.id == repo.id) {
         repo.enabled = existing.enabled;
@@ -899,9 +1006,12 @@ async fn install_plugin_repo(manifest_url: String) -> Result<DesktopState, Strin
 #[tauri::command]
 async fn refresh_plugin_repos() -> Result<DesktopState, String> {
     let client = http_client();
-    let mut state = read_state_from_disk();
+    let existing_repos = {
+        let _guard = state_lock().lock().await;
+        read_state_from_disk().plugin_repos
+    };
     let now = now_ms();
-    let futs = state.plugin_repos.iter().map(|existing| {
+    let futs = existing_repos.iter().map(|existing| {
         let c = client.clone();
         let ex = existing.clone();
         async move {
@@ -924,7 +1034,10 @@ async fn refresh_plugin_repos() -> Result<DesktopState, String> {
             }
         }
     });
-    state.plugin_repos = join_all(futs).await;
+    let refreshed = join_all(futs).await;
+    let _guard = state_lock().lock().await;
+    let mut state = read_state_from_disk();
+    state.plugin_repos = refreshed;
     write_state_to_disk(&state)?;
     Ok(state)
 }
@@ -953,7 +1066,7 @@ async fn plugin_fetch(
         .iter()
         .find(|r| r.id == repo_id)
         .ok_or_else(|| "Unknown plugin repository".to_string())?;
-    if !repo.enabled || repo.accepted_at.is_none() {
+    if !repo.enabled || repo.unresolved || repo.accepted_at.is_none() {
         return Err("Plugin repository is disabled or unconfirmed".to_string());
     }
     let plugin = repo
@@ -1045,7 +1158,7 @@ fn export_state_backup() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn import_state_backup(json: String) -> Result<DesktopState, String> {
+async fn import_state_backup(json: String) -> Result<DesktopState, String> {
     let mut parsed: DesktopState =
         serde_json::from_str(&json).map_err(|e| format!("Invalid backup JSON: {e}"))?;
     if parsed.profiles.is_empty() {
@@ -1054,6 +1167,7 @@ fn import_state_backup(json: String) -> Result<DesktopState, String> {
     if !parsed.profiles.iter().any(|p| p.id == parsed.active_profile_id) {
         parsed.active_profile_id = parsed.profiles[0].id.clone();
     }
+    let _guard = state_lock().lock().await;
     write_state_to_disk(&parsed)?;
     Ok(parsed)
 }
@@ -1079,11 +1193,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_desktop_state,
             save_desktop_state,
+            record_favorite_deletion,
+            record_progress_deletions,
+            record_plugin_repo_deletion,
             get_runtime_info,
             get_account_state,
             account_sign_in,
             account_sync_now,
+            account_push_pending,
             account_sign_out,
+            account_delete,
             install_addon_url,
             refresh_all_addons,
             fetch_home_catalogs,

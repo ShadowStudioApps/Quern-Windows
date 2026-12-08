@@ -1,8 +1,4 @@
-use crate::addons::{fetch_manifest_with_client, InstalledAddon};
-use crate::crypto::{b64url_decode, b64url_encode, decrypt_v1, derive_keys, normalize_email};
-use crate::plugins::{fetch_and_validate_repo_manifest, PluginRepository};
-use crate::{FavoriteItem, HomeCollection, UserProfile, WatchProgressItem};
-use futures::future::join_all;
+use crate::crypto::{b64url_decode, b64url_encode, derive_keys, normalize_email};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,8 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 
 // Public Supabase config matching Quern Android (Row Level Security enforces per-user isolation).
-const SUPABASE_URL: &str = "https://xgmrkjtwghmiipfaista.supabase.co";
-const PUBLISHABLE_KEY: &str = "sb_publishable_kjluxzYoZc51QHgtJPwtLA_Ybor3Uax";
+pub(crate) const SUPABASE_URL: &str = "https://xgmrkjtwghmiipfaista.supabase.co";
+pub(crate) const PUBLISHABLE_KEY: &str = "sb_publishable_kjluxzYoZc51QHgtJPwtLA_Ybor3Uax";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,19 +28,6 @@ pub struct PublicAccountState {
     pub last_sync_at: u64,
     pub synced_addons_count: usize,
     pub synced_profiles_count: usize,
-}
-
-#[derive(Debug, Clone)]
-pub struct PulledAccountData {
-    pub addons: Option<Vec<InstalledAddon>>,
-    pub hidden_catalog_keys: Option<Vec<String>>,
-    pub home_row_order: Option<Vec<String>>,
-    pub profiles: Option<Vec<UserProfile>>,
-    pub favorites: Option<Vec<FavoriteItem>>,
-    pub progress: Option<Vec<WatchProgressItem>>,
-    pub collections: Option<Vec<HomeCollection>>,
-    pub plugin_repos: Option<Vec<PluginRepository>>,
-    pub shared_theme: Option<String>,
 }
 
 const DPAPI_PREFIX: &str = "dpapi-v1.";
@@ -246,7 +229,7 @@ pub async fn sign_in_email_password(
     Ok(session)
 }
 
-async fn refresh_access_token(
+pub(crate) async fn refresh_access_token(
     client: &Client,
     config_dir: &PathBuf,
     session: &StoredAccountSession,
@@ -278,286 +261,6 @@ async fn refresh_access_token(
     }
     save_session(config_dir, &updated)?;
     Ok(updated)
-}
-
-/// Pulls addons, profiles, favorites, and progress from the signed-in Quern account.
-/// Strictly read-isolated from TV/Phone settings (`settings_tv` and `settings_phone` are NEVER touched).
-pub async fn pull_account_sections(
-    client: &Client,
-    config_dir: &PathBuf,
-) -> Result<PulledAccountData, String> {
-    let mut session = load_session(config_dir).ok_or("Not signed in")?;
-    let enc_key_vec = b64url_decode(&session.enc_key_b64)?;
-    if enc_key_vec.len() != 32 {
-        return Err("Invalid stored encryption key; please sign in again".to_string());
-    }
-    let mut enc_key = [0u8; 32];
-    enc_key.copy_from_slice(&enc_key_vec);
-
-    let url = format!(
-        "{SUPABASE_URL}/rest/v1/quern_sync_sections?user_id=eq.{}&section=in.(addons,profiles,favorites,progress,collections,plugins,settings)&select=section,revision,encrypted,payload,updated_at",
-        urlencoding::encode(&session.user_id)
-    );
-
-    let mut resp = client
-        .get(&url)
-        .header("apikey", PUBLISHABLE_KEY)
-        .header("Authorization", format!("Bearer {}", session.access_token))
-        .send()
-        .await
-        .map_err(|e| format!("Sync network error: {e}"))?;
-
-    if resp.status().as_u16() == 401 {
-        session = refresh_access_token(client, config_dir, &session).await?;
-        resp = client
-            .get(&url)
-            .header("apikey", PUBLISHABLE_KEY)
-            .header("Authorization", format!("Bearer {}", session.access_token))
-            .send()
-            .await
-            .map_err(|e| format!("Sync network error: {e}"))?;
-    }
-
-    if !resp.status().is_success() {
-        return Err(format!("Sync failed ({})", resp.status()));
-    }
-
-    let rows: Vec<Value> = resp.json().await.map_err(|e| format!("Sync parse error: {e}"))?;
-    let mut result = PulledAccountData {
-        addons: None,
-        hidden_catalog_keys: None,
-        home_row_order: None,
-        profiles: None,
-        favorites: None,
-        progress: None,
-        collections: None,
-        plugin_repos: None,
-        shared_theme: None,
-    };
-
-    for row in rows {
-        let section = row["section"].as_str().unwrap_or_default();
-        let encrypted = row["encrypted"].as_bool().unwrap_or(false);
-        let payload_str = match row["payload"].as_str() {
-            Some(s) => s.to_string(),
-            None => match row.get("payload") {
-                Some(v) if !v.is_null() => v.to_string(),
-                _ => continue,
-            },
-        };
-
-        let plain = if encrypted {
-            match decrypt_v1(&payload_str, &enc_key) {
-                Some(p) => p,
-                None => continue,
-            }
-        } else {
-            payload_str
-        };
-
-        let obj: Value = match serde_json::from_str(&plain) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-
-        match section {
-            "addons" => {
-                if let Some(arr) = obj["addons"].as_array() {
-                    let mut specs: Vec<(String, bool, usize)> = arr
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(idx, item)| {
-                            let manifest_url = item["manifestUrl"].as_str()?.trim().to_string();
-                            if manifest_url.is_empty() {
-                                return None;
-                            }
-                            let enabled = item["enabled"].as_bool().unwrap_or(true);
-                            let order = item["order"].as_u64().map(|o| o as usize).unwrap_or(idx);
-                            Some((manifest_url, enabled, order))
-                        })
-                        .collect();
-                    specs.sort_by_key(|(_, _, order)| *order);
-
-                    let futs = specs.into_iter().enumerate().map(|(priority, (murl, enabled, _))| {
-                        let c = client.clone();
-                        async move {
-                            match fetch_manifest_with_client(&c, &murl).await {
-                                Ok(mut addon) => {
-                                    addon.enabled = enabled;
-                                    addon.priority = priority;
-                                    Some(addon)
-                                }
-                                Err(_) => None,
-                            }
-                        }
-                    });
-                    let fetched: Vec<InstalledAddon> = join_all(futs).await.into_iter().flatten().collect();
-                    result.addons = Some(fetched);
-                }
-                if let Some(hidden) = obj["hiddenCatalogKeys"].as_array() {
-                    result.hidden_catalog_keys = Some(
-                        hidden
-                            .iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                            .collect(),
-                    );
-                }
-                if let Some(order) = obj["homeRowOrder"].as_array() {
-                    result.home_row_order = Some(
-                        order
-                            .iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                            .collect(),
-                    );
-                }
-            }
-            "profiles" => {
-                if let Some(arr) = obj["profiles"].as_array() {
-                    let parsed: Vec<UserProfile> = arr
-                        .iter()
-                        .filter_map(|p| {
-                            let id = p["id"].as_str()?.trim().to_string();
-                            let name = p["name"].as_str()?.trim().to_string();
-                            if id.is_empty() || name.is_empty() {
-                                return None;
-                            }
-                            Some(UserProfile {
-                                id,
-                                name,
-                                avatar_color_hex: p["avatarColorHex"].as_u64().unwrap_or(0xFF345372),
-                                avatar_key: p["avatarKey"].as_str().map(|s| s.to_string()),
-                                avatar_url: p["avatarUrl"]
-                                    .as_str()
-                                    .filter(|u| u.to_lowercase().starts_with("https://"))
-                                    .map(|s| s.to_string()),
-                                background_key: p["backgroundKey"].as_str().map(|s| s.to_string()),
-                                background_url: p["backgroundUrl"]
-                                    .as_str()
-                                    .filter(|u| u.to_lowercase().starts_with("https://"))
-                                    .map(|s| s.to_string()),
-                            })
-                        })
-                        .collect();
-                    if !parsed.is_empty() {
-                        result.profiles = Some(parsed);
-                    }
-                }
-            }
-            "favorites" => {
-                if let Some(arr) = obj["items"].as_array() {
-                    let parsed: Vec<FavoriteItem> = arr
-                        .iter()
-                        .filter(|it| !it["deleted"].as_bool().unwrap_or(false))
-                        .filter_map(|it| {
-                            Some(FavoriteItem {
-                                profile_id: it["profileId"].as_str().unwrap_or("main").to_string(),
-                                content_id: it["contentId"].as_str()?.to_string(),
-                                title: it["title"].as_str().unwrap_or("Untitled").to_string(),
-                                media_type: it["mediaType"].as_str().unwrap_or("movie").to_string(),
-                                poster_url: it["posterUrl"].as_str().map(|s| s.to_string()),
-                                backdrop_url: it["backdropUrl"].as_str().map(|s| s.to_string()),
-                                year: it["year"].as_str().map(|s| s.to_string()),
-                                rating: it["rating"].as_str().map(|s| s.to_string()),
-                                updated_at: it["updatedAt"].as_u64().unwrap_or(0),
-                            })
-                        })
-                        .collect();
-                    result.favorites = Some(parsed);
-                }
-            }
-            "progress" => {
-                if let Some(arr) = obj["items"].as_array() {
-                    let parsed: Vec<WatchProgressItem> = arr
-                        .iter()
-                        .filter(|it| !it["deleted"].as_bool().unwrap_or(false))
-                        .filter_map(|it| {
-                            Some(WatchProgressItem {
-                                profile_id: it["profileId"].as_str().unwrap_or("main").to_string(),
-                                content_id: it["contentId"].as_str()?.to_string(),
-                                title: it["title"].as_str().unwrap_or("Untitled").to_string(),
-                                media_type: it["mediaType"].as_str().unwrap_or("movie").to_string(),
-                                poster_url: it["posterUrl"].as_str().map(|s| s.to_string()),
-                                backdrop_url: it["backdropUrl"].as_str().map(|s| s.to_string()),
-                                position_ms: it["positionMs"].as_u64().unwrap_or(0),
-                                duration_ms: it["durationMs"].as_u64().unwrap_or(0),
-                                episode_id: it["episodeId"].as_str().map(|s| s.to_string()),
-                                episode_label: it["episodeLabel"].as_str().map(|s| s.to_string()),
-                                updated_at: it["updatedAt"].as_u64().unwrap_or(0),
-                            })
-                        })
-                        .collect();
-                    result.progress = Some(parsed);
-                }
-            }
-            "collections" => {
-                if let Some(arr) = obj["collections"].as_array() {
-                    let parsed: Vec<HomeCollection> = arr
-                        .iter()
-                        .filter_map(|c| serde_json::from_value::<HomeCollection>(c.clone()).ok())
-                        .collect();
-                    result.collections = Some(parsed);
-                }
-            }
-            "plugins" => {
-                if let Some(arr) = obj["repositories"].as_array() {
-                    let mut specs: Vec<(String, bool, usize, Option<u64>, u64, Value)> = arr
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, r)| !r["deleted"].as_bool().unwrap_or(false))
-                        .filter_map(|(idx, r)| {
-                            let murl = r["manifestUrl"].as_str()?.trim().to_string();
-                            if murl.is_empty() {
-                                return None;
-                            }
-                            let enabled = r["enabled"].as_bool().unwrap_or(true);
-                            let order = r["order"].as_u64().map(|o| o as usize).unwrap_or(idx);
-                            let accepted_at = r["acceptedAt"].as_u64();
-                            let updated_at = r["updatedAt"].as_u64().unwrap_or(0);
-                            Some((murl, enabled, order, accepted_at, updated_at, r["plugins"].clone()))
-                        })
-                        .collect();
-                    specs.sort_by_key(|(_, _, order, _, _, _)| *order);
-
-                    let futs = specs.into_iter().enumerate().map(|(ord, (murl, enabled, _, accepted_at, updated_at, pchoices))| {
-                        let c = client.clone();
-                        async move {
-                            match fetch_and_validate_repo_manifest(&c, &murl, updated_at).await {
-                                Ok(mut repo) => {
-                                    repo.enabled = enabled;
-                                    repo.order = ord;
-                                    repo.accepted_at = accepted_at;
-                                    repo.updated_at = updated_at;
-                                    if let Some(carr) = pchoices.as_array() {
-                                        for item in &mut repo.plugins {
-                                            if let Some(ch) = carr.iter().find(|x| x["pluginId"].as_str() == Some(&item.id)) {
-                                                item.enabled = ch["enabled"].as_bool().unwrap_or(true);
-                                                if let Some(o) = ch["order"].as_u64() {
-                                                    item.order = o as usize;
-                                                }
-                                            }
-                                        }
-                                        repo.plugins.sort_by_key(|p| p.order);
-                                    }
-                                    Some(repo)
-                                }
-                                Err(_) => None,
-                            }
-                        }
-                    });
-                    let repos: Vec<PluginRepository> = join_all(futs).await.into_iter().flatten().collect();
-                    result.plugin_repos = Some(repos);
-                }
-            }
-            "settings" => {
-                if let Some(theme) = obj["values"]["theme"].as_str() {
-                    result.shared_theme = Some(theme.to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Ok(result)
 }
 
 #[cfg(all(test, windows))]

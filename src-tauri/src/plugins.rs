@@ -57,6 +57,8 @@ pub struct PluginRepository {
     pub updated_at: u64,
     #[serde(default)]
     pub plugins: Vec<PluginItem>,
+    #[serde(default)]
+    pub unresolved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,6 +366,7 @@ pub async fn fetch_and_validate_repo_manifest(
         accepted_at: Some(now_ms),
         updated_at: now_ms,
         plugins,
+        unresolved: false,
     })
 }
 

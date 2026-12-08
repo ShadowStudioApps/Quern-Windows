@@ -17,6 +17,17 @@ import {
   pickBestPlayableStream,
 } from "./data/sourceStreamGuard";
 import {
+  applyPluginFailureTargets,
+  LoggedUpdater,
+  replayUpdatersAfter,
+  setFavoritePresence,
+  trimUpdaterLog,
+  upsertById,
+  upsertSourceMemory,
+} from "./data/stateReplay";
+import {
+  accountPushPending,
+  accountSyncNow,
   consumeCrashRecovery,
   fetchHomeCatalogs,
   getAccountState,
@@ -27,6 +38,7 @@ import {
   markHomeStable,
   prepareNormalRestart,
   recordCrash,
+  recordFavoriteDeletion,
   recordLocalMetric,
   saveCrashRecovery,
   saveDesktopState,
@@ -299,7 +311,7 @@ export function App() {
       }
 
       setLoaded(true);
-      if (cleanState.addons.some((a) => a.enabled)) {
+      if (cleanState.addons.some((a) => a.enabled && !a.unresolved)) {
         void reloadHomeCatalogs();
       }
     })();
@@ -339,13 +351,120 @@ export function App() {
     document.documentElement.dir = state.language === "ar" ? "rtl" : "ltr";
   }, [state.language]);
 
-  const updateState = useCallback((updater: (prev: DesktopState) => DesktopState) => {
-    setState((prev) => {
-      const next = updater(prev);
-      void saveDesktopState(next);
-      return next;
-    });
-  }, []);
+  const pushTimerRef = useRef<number | null>(null);
+  const signedInRef = useRef(false);
+  const stateRef = useRef(state);
+  const localEditSeqRef = useRef(0);
+  const updaterLogRef = useRef<LoggedUpdater<DesktopState>[]>([]);
+  const inFlightSyncsRef = useRef<Map<number, number>>(new Map());
+  const nextSyncReqIdRef = useRef(0);
+  const lastFavDeletedAtRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    signedInRef.current = account.isSignedIn;
+  }, [account.isSignedIn]);
+
+  const scheduleDebouncedPushRef = useRef<(progressOnly: boolean) => void>(() => {});
+
+  const runTrackedSyncOrPush = useCallback(
+    async (runner: () => Promise<{ account: PublicAccountState; state: DesktopState; stateChanged?: boolean }>) => {
+      const reqId = ++nextSyncReqIdRef.current;
+      const startSeq = localEditSeqRef.current;
+      inFlightSyncsRef.current.set(reqId, startSeq);
+      try {
+        const res = await runner();
+        setAccount(res.account);
+        if (res.stateChanged) {
+          const hasReplayed = updaterLogRef.current.some((entry) => entry.seq > startSeq);
+          const replayed = replayUpdatersAfter(res.state, updaterLogRef.current, startSeq);
+          setState(replayed);
+          void saveDesktopState(replayed);
+          if (hasReplayed) {
+            scheduleDebouncedPushRef.current(false);
+          }
+        }
+      } catch {
+        // ignore transient background sync/push failures
+      } finally {
+        inFlightSyncsRef.current.delete(reqId);
+        updaterLogRef.current = trimUpdaterLog(
+          updaterLogRef.current,
+          Array.from(inFlightSyncsRef.current.values())
+        );
+      }
+    },
+    []
+  );
+
+  // Periodic two-way sync every 10 minutes while signed in
+  useEffect(() => {
+    if (!loaded || !account.isSignedIn) return;
+    const interval = window.setInterval(() => {
+      void runTrackedSyncOrPush(() => accountSyncNow());
+    }, 10 * 60 * 1000);
+    return () => window.clearInterval(interval);
+  }, [loaded, account.isSignedIn, runTrackedSyncOrPush]);
+
+  const scheduleDebouncedPush = useCallback(
+    (progressOnly: boolean) => {
+      if (!signedInRef.current) return;
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      const delayMs = progressOnly ? 30_000 : 4_000;
+      pushTimerRef.current = window.setTimeout(() => {
+        pushTimerRef.current = null;
+        if (!signedInRef.current) return;
+        void runTrackedSyncOrPush(() => accountPushPending());
+      }, delayMs);
+    },
+    [runTrackedSyncOrPush]
+  );
+
+  useEffect(() => {
+    scheduleDebouncedPushRef.current = scheduleDebouncedPush;
+  }, [scheduleDebouncedPush]);
+
+  const updateState = useCallback(
+    (
+      updater: (prev: DesktopState) => DesktopState,
+      onFirstApply?: (prev: DesktopState, next: DesktopState) => void
+    ) => {
+      const seq = ++localEditSeqRef.current;
+      if (inFlightSyncsRef.current.size > 0) {
+        updaterLogRef.current.push({ seq, updater });
+        if (updaterLogRef.current.length > 200) {
+          updaterLogRef.current = updaterLogRef.current.slice(-200);
+        }
+      }
+      let sideEffectRan = false;
+      setState((prev) => {
+        const next = updater(prev);
+        if (!sideEffectRan) {
+          sideEffectRan = true;
+          onFirstApply?.(prev, next);
+          void saveDesktopState(next);
+          const progressOnly =
+            prev.progress !== next.progress &&
+            prev.addons === next.addons &&
+            prev.profiles === next.profiles &&
+            prev.favorites === next.favorites &&
+            prev.collections === next.collections &&
+            prev.pluginRepos === next.pluginRepos &&
+            prev.theme === next.theme &&
+            prev.language === next.language &&
+            prev.homePrefs === next.homePrefs &&
+            prev.playbackPrefs === next.playbackPrefs &&
+            prev.subtitlePrefs === next.subtitlePrefs;
+          scheduleDebouncedPush(progressOnly);
+        }
+        return next;
+      });
+    },
+    [scheduleDebouncedPush]
+  );
 
   const profileFavorites = useMemo(
     () =>
@@ -385,26 +504,25 @@ export function App() {
 
   const handlePluginOutcome = useCallback(
     (succeededKeys: string[], failedKeys: string[]) => {
-      updateState((prev) => ({
-        ...prev,
-        pluginRepos: prev.pluginRepos.map((repo) => ({
-          ...repo,
-          plugins: repo.plugins.map((pl) => {
+      const targetFailuresByKey: Record<string, { consecutiveFailures: number; autoDisabled: boolean }> = {};
+      if (failedKeys.length > 0) {
+        const failedSet = new Set(failedKeys);
+        for (const repo of stateRef.current.pluginRepos) {
+          for (const pl of repo.plugins) {
             const key = `${repo.id}/${pl.id}`;
-            if (succeededKeys.includes(key)) {
-              return { ...pl, consecutiveFailures: 0, autoDisabled: false };
-            }
-            if (failedKeys.includes(key)) {
+            if (failedSet.has(key)) {
               const nextFail = (pl.consecutiveFailures || 0) + 1;
-              return {
-                ...pl,
+              targetFailuresByKey[key] = {
                 consecutiveFailures: nextFail,
                 autoDisabled: nextFail >= 3,
               };
             }
-            return pl;
-          }),
-        })),
+          }
+        }
+      }
+      updateState((prev) => ({
+        ...prev,
+        pluginRepos: applyPluginFailureTargets(prev.pluginRepos, succeededKeys, targetFailuresByKey),
       }));
     },
     [updateState]
@@ -413,19 +531,16 @@ export function App() {
   const handleRecordSourceSuccess = useCallback(
     (mediaType: string, contentId: string, source: StreamSource) => {
       if (source.suspectPlaceholder || isTextPlaceholder(source.title, source.description)) return;
-      const key = `${mediaType}:${contentId}`;
+      const entry = {
+        key: `${mediaType}:${contentId}`,
+        addonId: source.addonId,
+        qualityBadge: source.qualityBadge,
+        lastTitle: source.title,
+        updatedAt: Date.now(),
+      };
       updateState((prev) => ({
         ...prev,
-        sourceMemory: [
-          {
-            key,
-            addonId: source.addonId,
-            qualityBadge: source.qualityBadge,
-            lastTitle: source.title,
-            updatedAt: Date.now(),
-          },
-          ...prev.sourceMemory.filter((m) => m.key !== key),
-        ].slice(0, 100),
+        sourceMemory: upsertSourceMemory(prev.sourceMemory, entry, 100),
       }));
     },
     [updateState]
@@ -505,7 +620,7 @@ export function App() {
     );
   }
 
-  const hasEnabledAddons = state.addons.some((a) => a.enabled);
+  const hasEnabledAddons = state.addons.some((a) => a.enabled && !a.unresolved);
   const isTopBar = state.navigationStyle === "TOP_BAR";
 
   return (
@@ -542,7 +657,7 @@ export function App() {
             onCreateProfile={(profile) => {
               updateState((s) => ({
                 ...s,
-                profiles: [...s.profiles, profile],
+                profiles: upsertById(s.profiles, profile),
                 activeProfileId: profile.id,
               }));
               setPickerOpen(false);
@@ -593,30 +708,49 @@ export function App() {
                 externalPlayerLabel={runtime.detectedExternalPlayer}
                 onBack={() => setSelectedMedia(null)}
                 onToggleFavorite={() => {
-                  updateState((prev) => {
-                    const exists = prev.favorites.some(
-                      (f) => f.profileId === activeProfile.id && f.contentId === selectedMedia.id
-                    );
-                    const nextFavs = exists
-                      ? prev.favorites.filter(
-                          (f) => !(f.profileId === activeProfile.id && f.contentId === selectedMedia.id)
-                        )
-                      : [
-                          {
-                            profileId: activeProfile.id,
-                            contentId: selectedMedia.id,
-                            title: selectedMedia.title,
-                            mediaType: selectedMedia.mediaType,
-                            posterUrl: selectedMedia.posterUrl,
-                            backdropUrl: selectedMedia.backdropUrl,
-                            year: selectedMedia.year,
-                            rating: selectedMedia.rating,
-                            updatedAt: Date.now(),
-                          },
-                          ...prev.favorites,
-                        ];
-                    return { ...prev, favorites: nextFavs };
-                  });
+                  const profileId = activeProfile.id;
+                  const media = selectedMedia;
+                  const favKey = `${profileId}:${media.id}`;
+                  const existingAtClick = state.favorites.find(
+                    (f) => f.profileId === profileId && f.contentId === media.id
+                  );
+                  const shouldAdd = !existingAtClick;
+                  const addTs = Math.max(
+                    Date.now(),
+                    (lastFavDeletedAtRef.current.get(favKey) ?? 0) + 1
+                  );
+                  const favItem = {
+                    profileId,
+                    contentId: media.id,
+                    title: media.title,
+                    mediaType: media.mediaType,
+                    posterUrl: media.posterUrl,
+                    backdropUrl: media.backdropUrl,
+                    year: media.year,
+                    rating: media.rating,
+                    updatedAt: addTs,
+                  };
+                  updateState(
+                    (prev) => ({
+                      ...prev,
+                      favorites: setFavoritePresence(prev.favorites, favItem, shouldAdd),
+                    }),
+                    (prev) => {
+                      if (!shouldAdd) {
+                        const prevEntry = prev.favorites.find(
+                          (f) => f.profileId === profileId && f.contentId === media.id
+                        );
+                        const deletedAt = Math.max(
+                          Date.now(),
+                          (prevEntry?.updatedAt ?? existingAtClick?.updatedAt ?? 0) + 1
+                        );
+                        lastFavDeletedAtRef.current.set(favKey, deletedAt);
+                        if (signedInRef.current) {
+                          void recordFavoriteDeletion(profileId, media.id, deletedAt);
+                        }
+                      }
+                    }
+                  );
                 }}
                 onPluginOutcome={handlePluginOutcome}
                 onPlaySource={({
@@ -790,9 +924,13 @@ export function App() {
                 openDiagnosticsOnMount={openDiagFlag}
                 onUpdateState={updateState}
                 onAccountSynced={(nextAcc, nextState) => {
+                  if (!nextAcc.isSignedIn) {
+                    updaterLogRef.current = [];
+                    inFlightSyncsRef.current.clear();
+                  }
                   setAccount(nextAcc);
                   setState(nextState);
-                  if (nextState.addons.some((a) => a.enabled)) {
+                  if (nextState.addons.some((a) => a.enabled && !a.unresolved)) {
                     void reloadHomeCatalogs();
                   }
                 }}
@@ -829,30 +967,30 @@ export function App() {
             }))
           }
           onSaveProgress={(posMs, durMs) => {
-            updateState((prev) => {
-              const filtered = prev.progress.filter(
-                (p) => !(p.profileId === activeProfile.id && p.contentId === playback.contentId)
-              );
-              return {
-                ...prev,
-                progress: [
-                  {
-                    profileId: activeProfile.id,
-                    contentId: playback.contentId,
-                    title: playback.title,
-                    mediaType: playback.mediaType,
-                    posterUrl: playback.posterUrl,
-                    backdropUrl: playback.backdropUrl,
-                    positionMs: posMs,
-                    durationMs: durMs,
-                    episodeId: playback.episodeId ?? null,
-                    episodeLabel: playback.episodeLabel ?? null,
-                    updatedAt: Date.now(),
-                  },
-                  ...filtered,
-                ],
-              };
-            });
+            const savedAt = Date.now();
+            const profileId = activeProfile.id;
+            const entry: WatchProgressItem = {
+              profileId,
+              contentId: playback.contentId,
+              title: playback.title,
+              mediaType: playback.mediaType,
+              posterUrl: playback.posterUrl,
+              backdropUrl: playback.backdropUrl,
+              positionMs: posMs,
+              durationMs: durMs,
+              episodeId: playback.episodeId ?? null,
+              episodeLabel: playback.episodeLabel ?? null,
+              updatedAt: savedAt,
+            };
+            updateState((prev) => ({
+              ...prev,
+              progress: [
+                entry,
+                ...prev.progress.filter(
+                  (p) => !(p.profileId === profileId && p.contentId === entry.contentId)
+                ),
+              ],
+            }));
           }}
           onClose={() => {
             setPlayback(null);

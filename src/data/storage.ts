@@ -66,6 +66,37 @@ export async function saveDesktopState(state: DesktopState): Promise<void> {
   }
 }
 
+export async function recordFavoriteDeletion(
+  profileId: string,
+  contentId: string,
+  deletedAt?: number
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("record_favorite_deletion", { profileId, contentId, deletedAt });
+  } catch {
+    // ignore
+  }
+}
+
+export async function recordProgressDeletions(items: [string, string][]): Promise<void> {
+  if (!isTauriRuntime() || items.length === 0) return;
+  try {
+    await invoke("record_progress_deletions", { items });
+  } catch {
+    // ignore
+  }
+}
+
+export async function recordPluginRepoDeletion(repoId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("record_plugin_repo_deletion", { repoId });
+  } catch {
+    // ignore
+  }
+}
+
 export async function getRuntimeInfo(): Promise<DesktopRuntimeInfo> {
   if (!isTauriRuntime()) {
     return {
@@ -95,17 +126,52 @@ export async function getAccountState(): Promise<PublicAccountState> {
 
 export async function accountSignIn(email: string, password: string): Promise<AccountSyncResult> {
   const res = await invoke<AccountSyncResult>("account_sign_in", { email, password });
-  return { account: res.account, state: normalizeLoadedState(res.state) };
+  return {
+    account: res.account,
+    state: normalizeLoadedState(res.state),
+    stateChanged: Boolean(res.stateChanged),
+    sectionErrors: res.sectionErrors ?? [],
+  };
 }
 
 export async function accountSyncNow(): Promise<AccountSyncResult> {
   const res = await invoke<AccountSyncResult>("account_sync_now");
-  return { account: res.account, state: normalizeLoadedState(res.state) };
+  return {
+    account: res.account,
+    state: normalizeLoadedState(res.state),
+    stateChanged: Boolean(res.stateChanged),
+    sectionErrors: res.sectionErrors ?? [],
+  };
 }
 
-export async function accountSignOut(): Promise<AccountSyncResult> {
-  const res = await invoke<AccountSyncResult>("account_sign_out");
-  return { account: res.account, state: normalizeLoadedState(res.state) };
+export async function accountPushPending(): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_push_pending");
+  return {
+    account: res.account,
+    state: normalizeLoadedState(res.state),
+    stateChanged: Boolean(res.stateChanged),
+    sectionErrors: res.sectionErrors ?? [],
+  };
+}
+
+export async function accountSignOut(force = false): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_sign_out", { force });
+  return {
+    account: res.account,
+    state: normalizeLoadedState(res.state),
+    stateChanged: Boolean(res.stateChanged),
+    sectionErrors: res.sectionErrors ?? [],
+  };
+}
+
+export async function accountDelete(): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_delete");
+  return {
+    account: res.account,
+    state: normalizeLoadedState(res.state),
+    stateChanged: Boolean(res.stateChanged),
+    sectionErrors: res.sectionErrors ?? [],
+  };
 }
 
 export async function installAddonUrl(manifestUrl: string): Promise<DesktopState> {

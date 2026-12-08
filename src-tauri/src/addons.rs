@@ -44,6 +44,8 @@ pub struct InstalledAddon {
     #[serde(default)]
     pub supports_subtitles: bool,
     pub catalogs: Vec<CatalogDef>,
+    #[serde(default)]
+    pub unresolved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,6 +267,7 @@ pub async fn fetch_manifest_with_client(
         supports_stream: resource_supported(&root, "stream"),
         supports_subtitles: resource_supported(&root, "subtitles"),
         catalogs,
+        unresolved: false,
     })
 }
 
@@ -313,7 +316,7 @@ pub async fn fetch_home_rows(
     hidden_keys: &HashSet<String>,
 ) -> Vec<CatalogRow> {
     let mut specs: Vec<(String, String, String, String, String)> = Vec::new();
-    let mut enabled: Vec<&InstalledAddon> = addons.iter().filter(|a| a.enabled).collect();
+    let mut enabled: Vec<&InstalledAddon> = addons.iter().filter(|a| a.enabled && !a.unresolved).collect();
     enabled.sort_by_key(|a| a.priority);
 
     for addon in enabled {
@@ -404,7 +407,7 @@ pub async fn search_addons(
         return Vec::new();
     }
     let mut urls: Vec<(String, String)> = Vec::new();
-    for addon in addons.iter().filter(|a| a.enabled) {
+    for addon in addons.iter().filter(|a| a.enabled && !a.unresolved) {
         for cat in &addon.catalogs {
             if cat.extra.iter().any(|e| e.name == "search") {
                 let url = format!(
@@ -458,7 +461,7 @@ pub async fn fetch_meta_detail(
 ) -> Result<MediaDetail, String> {
     let mut candidates: Vec<&InstalledAddon> = addons
         .iter()
-        .filter(|a| a.enabled && a.supports_meta)
+        .filter(|a| a.enabled && !a.unresolved && a.supports_meta)
         .collect();
     candidates.sort_by_key(|a| a.priority);
 
@@ -569,7 +572,7 @@ pub async fn fetch_streams_for_item(
 ) -> Vec<StreamSource> {
     let mut candidates: Vec<&InstalledAddon> = addons
         .iter()
-        .filter(|a| a.enabled && a.supports_stream)
+        .filter(|a| a.enabled && !a.unresolved && a.supports_stream)
         .collect();
     candidates.sort_by_key(|a| a.priority);
 
@@ -672,7 +675,7 @@ pub async fn fetch_subtitles_for_item(
 ) -> Vec<SubtitleTrack> {
     let mut candidates: Vec<&InstalledAddon> = addons
         .iter()
-        .filter(|a| a.enabled && looks_like_subtitle_addon(a))
+        .filter(|a| a.enabled && !a.unresolved && looks_like_subtitle_addon(a))
         .collect();
     candidates.sort_by_key(|a| a.priority);
 

@@ -1,0 +1,2721 @@
+use crate::account::{
+    clear_session, load_session, refresh_access_token, StoredAccountSession, PUBLISHABLE_KEY,
+    SUPABASE_URL,
+};
+use crate::addons::{fetch_manifest_with_client, InstalledAddon};
+use crate::crypto::{b64url_decode, decrypt_v1, encrypt_v1};
+use crate::plugins::{fetch_and_validate_repo_manifest, PluginItem, PluginRepository};
+use crate::{DesktopState, FavoriteItem, HomeCollection, UserProfile, WatchProgressItem};
+use futures::future::join_all;
+use rand::Rng;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex as AsyncMutex;
+
+pub const TOMBSTONE_TTL_MS: u64 = 60 * 24 * 60 * 60 * 1000; // 60 days
+
+pub const ACTIVE_SECTIONS: &[(&str, bool)] = &[
+    ("addons", true),
+    ("plugins", true),
+    ("collections", false),
+    ("settings", false),
+    ("settings_desktop", false),
+    ("profiles", false),
+    ("favorites", false),
+    ("progress", true),
+];
+
+pub fn is_known_android_theme(theme: &str) -> bool {
+    matches!(
+        theme.trim().to_ascii_uppercase().as_str(),
+        "ONYX" | "SLATE" | "SILVER" | "SAPPHIRE" | "AURORA" | "AMBER"
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemTombstone {
+    pub profile_id: String,
+    pub content_id: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginTombstone {
+    pub repo_id: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncMeta {
+    pub device_id: String,
+    #[serde(default)]
+    pub sync_user_id: String,
+    #[serde(default)]
+    pub revisions: HashMap<String, i64>,
+    #[serde(default)]
+    pub hashes: HashMap<String, String>,
+    #[serde(default)]
+    pub raw_sections: HashMap<String, Value>,
+    #[serde(default)]
+    pub favorite_tombstones: Vec<ItemTombstone>,
+    #[serde(default)]
+    pub progress_tombstones: Vec<ItemTombstone>,
+    #[serde(default)]
+    pub plugin_tombstones: Vec<PluginTombstone>,
+    #[serde(default)]
+    pub last_synced_theme: Option<String>,
+    #[serde(default)]
+    pub last_synced_language: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncRunOutcome {
+    pub session: StoredAccountSession,
+    pub state: DesktopState,
+    pub state_changed: bool,
+    pub section_errors: Vec<String>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn sync_meta_path(config_dir: &PathBuf) -> PathBuf {
+    config_dir.join("sync_meta.json")
+}
+
+pub fn generate_device_id() -> String {
+    let mut rng = rand::thread_rng();
+    (0..12)
+        .map(|_| (b'a' + rng.gen_range(0..26)) as char)
+        .collect()
+}
+
+pub fn load_sync_meta(config_dir: &PathBuf) -> SyncMeta {
+    let path = sync_meta_path(config_dir);
+    let mut meta: SyncMeta = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if meta.device_id.len() != 12
+        || !meta.device_id.chars().all(|c| c.is_ascii_lowercase())
+    {
+        meta.device_id = generate_device_id();
+        let _ = save_sync_meta(config_dir, &meta);
+    }
+    meta
+}
+
+pub fn save_sync_meta(config_dir: &PathBuf, meta: &SyncMeta) -> Result<(), String> {
+    fs::create_dir_all(config_dir).map_err(|e| e.to_string())?;
+    let path = sync_meta_path(config_dir);
+    let tmp = config_dir.join("sync_meta.json.tmp");
+    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// Resets account-tied sync tracking while preserving the stable local `device_id`.
+pub fn clear_sync_meta_for_sign_out(config_dir: &PathBuf) -> SyncMeta {
+    let current = load_sync_meta(config_dir);
+    let fresh = SyncMeta {
+        device_id: current.device_id,
+        ..SyncMeta::default()
+    };
+    let _ = save_sync_meta(config_dir, &fresh);
+    fresh
+}
+
+pub fn prune_tombstones(meta: &mut SyncMeta, now: u64) {
+    let cutoff = now.saturating_sub(TOMBSTONE_TTL_MS);
+    meta.favorite_tombstones.retain(|t| t.updated_at >= cutoff);
+    meta.progress_tombstones.retain(|t| t.updated_at >= cutoff);
+    meta.plugin_tombstones.retain(|t| t.updated_at >= cutoff);
+}
+
+// =========================================================================
+// Explicit Deletion Tombstones (B2: never infer tombstones by diffing disk)
+// =========================================================================
+
+pub fn record_favorite_deletion(
+    config_dir: &PathBuf,
+    current_state: &DesktopState,
+    profile_id: &str,
+    content_id: &str,
+    deleted_at: Option<u64>,
+) {
+    let now = now_ms();
+    let del_ts = deleted_at.unwrap_or(now);
+    // If the favorite is already live on disk with a newer or equal timestamp
+    // (rapid remove -> re-add where save_desktop_state won the race), do not
+    // record a stale tombstone that would delete the re-added item.
+    if current_state
+        .favorites
+        .iter()
+        .any(|f| f.profile_id == profile_id && f.content_id == content_id && f.updated_at >= del_ts)
+    {
+        return;
+    }
+    let mut meta = load_sync_meta(config_dir);
+    meta.favorite_tombstones
+        .retain(|t| !(t.profile_id == profile_id && t.content_id == content_id));
+    meta.favorite_tombstones.push(ItemTombstone {
+        profile_id: profile_id.to_string(),
+        content_id: content_id.to_string(),
+        updated_at: del_ts,
+    });
+    prune_tombstones(&mut meta, now);
+    let _ = save_sync_meta(config_dir, &meta);
+}
+
+pub fn record_progress_deletions(config_dir: &PathBuf, items: &[(String, String)]) {
+    if items.is_empty() {
+        return;
+    }
+    let mut meta = load_sync_meta(config_dir);
+    let now = now_ms();
+    for (profile_id, content_id) in items {
+        meta.progress_tombstones
+            .retain(|t| !(t.profile_id == *profile_id && t.content_id == *content_id));
+        meta.progress_tombstones.push(ItemTombstone {
+            profile_id: profile_id.clone(),
+            content_id: content_id.clone(),
+            updated_at: now,
+        });
+    }
+    prune_tombstones(&mut meta, now);
+    let _ = save_sync_meta(config_dir, &meta);
+}
+
+pub fn record_plugin_repo_deletion(config_dir: &PathBuf, repo_id: &str) {
+    let mut meta = load_sync_meta(config_dir);
+    let now = now_ms();
+    meta.plugin_tombstones.retain(|t| t.repo_id != repo_id);
+    meta.plugin_tombstones.push(PluginTombstone {
+        repo_id: repo_id.to_string(),
+        updated_at: now,
+    });
+    prune_tombstones(&mut meta, now);
+    let _ = save_sync_meta(config_dir, &meta);
+}
+
+/// Clears tombstones ONLY for items that are currently live in `state` (re-added by user).
+/// Never creates new tombstones.
+pub fn clear_tombstones_for_live_items(config_dir: &PathBuf, state: &DesktopState) {
+    let mut meta = load_sync_meta(config_dir);
+    let fav_keys: HashSet<(&str, &str)> = state
+        .favorites
+        .iter()
+        .map(|f| (f.profile_id.as_str(), f.content_id.as_str()))
+        .collect();
+    let prog_keys: HashSet<(&str, &str)> = state
+        .progress
+        .iter()
+        .map(|p| (p.profile_id.as_str(), p.content_id.as_str()))
+        .collect();
+    let repo_ids: HashSet<&str> = state.plugin_repos.iter().map(|r| r.id.as_str()).collect();
+
+    let b1 = meta.favorite_tombstones.len();
+    let b2 = meta.progress_tombstones.len();
+    let b3 = meta.plugin_tombstones.len();
+
+    meta.favorite_tombstones
+        .retain(|t| !fav_keys.contains(&(t.profile_id.as_str(), t.content_id.as_str())));
+    meta.progress_tombstones
+        .retain(|t| !prog_keys.contains(&(t.profile_id.as_str(), t.content_id.as_str())));
+    meta.plugin_tombstones
+        .retain(|t| !repo_ids.contains(t.repo_id.as_str()));
+
+    if meta.favorite_tombstones.len() != b1
+        || meta.progress_tombstones.len() != b2
+        || meta.plugin_tombstones.len() != b3
+    {
+        let _ = save_sync_meta(config_dir, &meta);
+    }
+}
+
+pub fn hash_json(val: &Value) -> String {
+    let bytes = serde_json::to_vec(val).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+fn base_object(prev_raw: Option<&Value>) -> Map<String, Value> {
+    prev_raw
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default()
+}
+
+// =========================================================================
+// Section Builders (preserve all unknown fields from prior server JSON)
+// =========================================================================
+
+pub fn build_addons_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+    let mut root = base_object(prev_raw);
+    let prev_by_url: HashMap<String, Map<String, Value>> = prev_raw
+        .and_then(|v| v["addons"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    let obj = it.as_object()?.clone();
+                    let url = obj.get("manifestUrl")?.as_str()?.to_string();
+                    Some((url, obj))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut sorted_addons = state.addons.clone();
+    sorted_addons.sort_by_key(|a| a.priority);
+
+    let addons_arr: Vec<Value> = sorted_addons
+        .iter()
+        .enumerate()
+        .map(|(idx, a)| {
+            let mut obj = prev_by_url
+                .get(&a.manifest_url)
+                .cloned()
+                .unwrap_or_default();
+            obj.insert("manifestUrl".into(), json!(a.manifest_url));
+            obj.insert("name".into(), json!(a.name));
+            obj.insert("enabled".into(), json!(a.enabled));
+            obj.insert("order".into(), json!(idx));
+            Value::Object(obj)
+        })
+        .collect();
+
+    root.insert("formatVersion".into(), json!(1));
+    root.insert("addons".into(), Value::Array(addons_arr));
+    root.insert("hiddenCatalogKeys".into(), json!(state.hidden_catalog_keys));
+    root.insert("homeRowOrder".into(), json!(state.home_row_order));
+    Value::Object(root)
+}
+
+pub fn build_profiles_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+    let mut root = base_object(prev_raw);
+    let prev_by_id: HashMap<String, Map<String, Value>> = prev_raw
+        .and_then(|v| v["profiles"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    let obj = it.as_object()?.clone();
+                    let id = obj.get("id")?.as_str()?.to_string();
+                    Some((id, obj))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let profiles_arr: Vec<Value> = state
+        .profiles
+        .iter()
+        .map(|p| {
+            let mut obj = prev_by_id.get(&p.id).cloned().unwrap_or_default();
+            obj.insert("id".into(), json!(p.id));
+            obj.insert("name".into(), json!(p.name));
+            obj.insert("avatarColorHex".into(), json!(p.avatar_color_hex));
+            obj.insert("avatarKey".into(), json!(p.avatar_key));
+            obj.insert("avatarUrl".into(), json!(p.avatar_url));
+            obj.insert("backgroundKey".into(), json!(p.background_key));
+            obj.insert("backgroundUrl".into(), json!(p.background_url));
+            Value::Object(obj)
+        })
+        .collect();
+
+    root.insert("formatVersion".into(), json!(1));
+    root.insert("profiles".into(), Value::Array(profiles_arr));
+    Value::Object(root)
+}
+
+pub fn build_favorites_payload(
+    state: &DesktopState,
+    meta: &SyncMeta,
+    prev_raw: Option<&Value>,
+    now: u64,
+) -> Value {
+    let mut root = base_object(prev_raw);
+    let cutoff = now.saturating_sub(TOMBSTONE_TTL_MS);
+
+    let prev_by_key: HashMap<(String, String), Map<String, Value>> = prev_raw
+        .and_then(|v| v["items"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    let obj = it.as_object()?.clone();
+                    let pid = obj.get("profileId")?.as_str()?.to_string();
+                    let cid = obj.get("contentId")?.as_str()?.to_string();
+                    Some(((pid, cid), obj))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut by_key: HashMap<(String, String), (u64, Value)> = HashMap::new();
+    for f in &state.favorites {
+        let key = (f.profile_id.clone(), f.content_id.clone());
+        let mut obj = prev_by_key.get(&key).cloned().unwrap_or_default();
+        obj.insert("profileId".into(), json!(f.profile_id));
+        obj.insert("contentId".into(), json!(f.content_id));
+        obj.insert("title".into(), json!(f.title));
+        obj.insert("mediaType".into(), json!(f.media_type));
+        obj.insert("posterUrl".into(), json!(f.poster_url));
+        obj.insert("backdropUrl".into(), json!(f.backdrop_url));
+        obj.insert("year".into(), json!(f.year));
+        obj.insert("rating".into(), json!(f.rating));
+        obj.entry("origin".to_string()).or_insert_with(|| json!("ADDON"));
+        obj.insert("updatedAt".into(), json!(f.updated_at));
+        obj.insert("deleted".into(), json!(false));
+        by_key.insert(key, (f.updated_at, Value::Object(obj)));
+    }
+
+    for t in &meta.favorite_tombstones {
+        if t.updated_at < cutoff {
+            continue;
+        }
+        let key = (t.profile_id.clone(), t.content_id.clone());
+        let replace = by_key
+            .get(&key)
+            .map(|(live_ts, _)| *live_ts < t.updated_at)
+            .unwrap_or(true);
+        if replace {
+            by_key.insert(
+                key,
+                (
+                    t.updated_at,
+                    json!({
+                        "profileId": t.profile_id,
+                        "contentId": t.content_id,
+                        "updatedAt": t.updated_at,
+                        "deleted": true
+                    }),
+                ),
+            );
+        }
+    }
+
+    let mut entries: Vec<((String, String), Value)> =
+        by_key.into_iter().map(|(k, (_, v))| (k, v)).collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    root.insert("formatVersion".into(), json!(1));
+    root.insert(
+        "items".into(),
+        Value::Array(entries.into_iter().map(|(_, v)| v).collect()),
+    );
+    Value::Object(root)
+}
+
+pub fn build_progress_payload(
+    state: &DesktopState,
+    meta: &SyncMeta,
+    prev_raw: Option<&Value>,
+    now: u64,
+) -> Value {
+    let mut root = base_object(prev_raw);
+    let cutoff = now.saturating_sub(TOMBSTONE_TTL_MS);
+
+    let prev_by_key: HashMap<(String, String), Map<String, Value>> = prev_raw
+        .and_then(|v| v["items"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    let obj = it.as_object()?.clone();
+                    let pid = obj.get("profileId")?.as_str()?.to_string();
+                    let cid = obj.get("contentId")?.as_str()?.to_string();
+                    Some(((pid, cid), obj))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut by_key: HashMap<(String, String), (u64, Value)> = HashMap::new();
+    for p in &state.progress {
+        let key = (p.profile_id.clone(), p.content_id.clone());
+        let mut obj = prev_by_key.get(&key).cloned().unwrap_or_default();
+        obj.remove("lastStreamUrl"); // Never sync stream URLs (may contain tokens)
+        obj.insert("profileId".into(), json!(p.profile_id));
+        obj.insert("contentId".into(), json!(p.content_id));
+        obj.insert("title".into(), json!(p.title));
+        obj.insert("mediaType".into(), json!(p.media_type));
+        obj.insert("posterUrl".into(), json!(p.poster_url));
+        obj.insert("backdropUrl".into(), json!(p.backdrop_url));
+        obj.insert("positionMs".into(), json!(p.position_ms));
+        obj.insert("durationMs".into(), json!(p.duration_ms));
+        obj.insert("episodeId".into(), json!(p.episode_id));
+        obj.insert("episodeLabel".into(), json!(p.episode_label));
+        obj.insert("updatedAt".into(), json!(p.updated_at));
+        obj.insert("deleted".into(), json!(false));
+        by_key.insert(key, (p.updated_at, Value::Object(obj)));
+    }
+
+    for t in &meta.progress_tombstones {
+        if t.updated_at < cutoff {
+            continue;
+        }
+        let key = (t.profile_id.clone(), t.content_id.clone());
+        let replace = by_key
+            .get(&key)
+            .map(|(live_ts, _)| *live_ts < t.updated_at)
+            .unwrap_or(true);
+        if replace {
+            by_key.insert(
+                key,
+                (
+                    t.updated_at,
+                    json!({
+                        "profileId": t.profile_id,
+                        "contentId": t.content_id,
+                        "updatedAt": t.updated_at,
+                        "deleted": true
+                    }),
+                ),
+            );
+        }
+    }
+
+    let mut entries: Vec<((String, String), Value)> =
+        by_key.into_iter().map(|(k, (_, v))| (k, v)).collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    root.insert("formatVersion".into(), json!(1));
+    root.insert(
+        "items".into(),
+        Value::Array(entries.into_iter().map(|(_, v)| v).collect()),
+    );
+    Value::Object(root)
+}
+
+pub fn build_collections_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+    let mut root = base_object(prev_raw);
+    let cols = serde_json::to_value(&state.collections).unwrap_or_else(|_| json!([]));
+    root.insert("version".into(), json!(1));
+    root.insert("collections".into(), cols);
+    Value::Object(root)
+}
+
+pub fn build_plugins_payload(
+    state: &DesktopState,
+    meta: &SyncMeta,
+    prev_raw: Option<&Value>,
+    now: u64,
+) -> Value {
+    let mut root = base_object(prev_raw);
+    let cutoff = now.saturating_sub(TOMBSTONE_TTL_MS);
+
+    let prev_by_id: HashMap<String, Map<String, Value>> = prev_raw
+        .and_then(|v| v["repositories"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|it| {
+                    let obj = it.as_object()?.clone();
+                    let id = obj.get("repoId")?.as_str()?.to_string();
+                    Some((id, obj))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut by_id: HashMap<String, (u64, bool, Value)> = HashMap::new();
+    let mut sorted_repos = state.plugin_repos.clone();
+    sorted_repos.sort_by_key(|r| r.order);
+
+    for (idx, repo) in sorted_repos.iter().enumerate() {
+        let mut obj = prev_by_id.get(&repo.id).cloned().unwrap_or_default();
+        obj.insert("repoId".into(), json!(repo.id));
+        obj.insert("manifestUrl".into(), json!(repo.manifest_url));
+        obj.insert("enabled".into(), json!(repo.enabled));
+        obj.insert("order".into(), json!(idx));
+        obj.insert("updatedAt".into(), json!(repo.updated_at));
+        obj.insert("deleted".into(), json!(false));
+        if let Some(acc) = repo.accepted_at {
+            obj.insert("acceptedAt".into(), json!(acc));
+        } else {
+            obj.remove("acceptedAt");
+        }
+        let mut sorted_plugins = repo.plugins.clone();
+        sorted_plugins.sort_by_key(|p| p.order);
+        let plugins_arr: Vec<Value> = sorted_plugins
+            .iter()
+            .enumerate()
+            .map(|(pidx, p)| {
+                json!({
+                    "pluginId": p.id,
+                    "enabled": p.enabled,
+                    "order": pidx
+                })
+            })
+            .collect();
+        obj.insert("plugins".into(), Value::Array(plugins_arr));
+        by_id.insert(repo.id.clone(), (repo.updated_at, false, Value::Object(obj)));
+    }
+
+    for t in &meta.plugin_tombstones {
+        if t.updated_at < cutoff {
+            continue;
+        }
+        let replace = by_id
+            .get(&t.repo_id)
+            .map(|(live_ts, _, _)| *live_ts <= t.updated_at)
+            .unwrap_or(true);
+        if replace {
+            by_id.insert(
+                t.repo_id.clone(),
+                (
+                    t.updated_at,
+                    true,
+                    json!({
+                        "repoId": t.repo_id,
+                        "updatedAt": t.updated_at,
+                        "deleted": true
+                    }),
+                ),
+            );
+        }
+    }
+
+    let mut entries: Vec<(String, Value)> = by_id.into_iter().map(|(k, (_, _, v))| (k, v)).collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    root.insert("formatVersion".into(), json!(1));
+    root.insert(
+        "repositories".into(),
+        Value::Array(entries.into_iter().map(|(_, v)| v).collect()),
+    );
+    Value::Object(root)
+}
+
+/// B4: Shared `settings` only writes `theme` or `language` when the PC user actually
+/// changed that field since the last pull (or when the remote had no value yet).
+/// Remote values like `SYSTEM` or `FRENCH` are preserved verbatim when only theme changes.
+pub fn build_settings_payload(
+    state: &DesktopState,
+    meta: &SyncMeta,
+    prev_raw: Option<&Value>,
+) -> Value {
+    let mut root = base_object(prev_raw);
+    let mut values = prev_raw
+        .and_then(|v| v["values"].as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    let upper_theme = state.theme.trim().to_ascii_uppercase();
+    let theme_changed = meta
+        .last_synced_theme
+        .as_deref()
+        .map(|prev| !prev.eq_ignore_ascii_case(&upper_theme))
+        .unwrap_or(!values.contains_key("theme"));
+    if theme_changed && is_known_android_theme(&upper_theme) {
+        values.insert("theme".into(), json!(upper_theme));
+    }
+
+    let lang_changed = meta
+        .last_synced_language
+        .as_deref()
+        .map(|prev| prev != state.language.as_str())
+        .unwrap_or(!values.contains_key("language"));
+    if lang_changed {
+        let lang_enum = if state.language == "ar" {
+            "ARABIC"
+        } else {
+            "ENGLISH"
+        };
+        values.insert("language".into(), json!(lang_enum));
+    }
+
+    root.insert("formatVersion".into(), json!(1));
+    root.insert("values".into(), Value::Object(values));
+    Value::Object(root)
+}
+
+/// PC-only device-class settings (`settings_desktop`). Never includes `activeProfileId`,
+/// and never reads or writes `settings_tv` or `settings_phone`.
+pub fn build_settings_desktop_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+    let mut root = base_object(prev_raw);
+    let mut values = prev_raw
+        .and_then(|v| v["values"].as_object())
+        .cloned()
+        .unwrap_or_default();
+    values.remove("activeProfileId");
+    values.insert("uiScalePercent".into(), json!(state.ui_scale_percent));
+    values.insert("amoledPureBlack".into(), json!(state.amoled_pure_black));
+    values.insert("amoledModeVersion".into(), json!(1));
+    values.insert("navigationStyle".into(), json!(state.navigation_style));
+    values.insert("sidebarAutoHide".into(), json!(state.sidebar_auto_hide));
+    values.insert("pluginsEnabled".into(), json!(state.plugins_enabled));
+    values.insert("subtitlePrefs".into(), json!(state.subtitle_prefs));
+    values.insert("playbackPrefs".into(), json!(state.playback_prefs));
+    values.insert("homePrefs".into(), json!(state.home_prefs));
+    root.insert("formatVersion".into(), json!(1));
+    root.insert("values".into(), Value::Object(values));
+    Value::Object(root)
+}
+
+pub fn build_device_payload(app_version: &str, now: u64) -> Value {
+    let pc_name = std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Windows PC".to_string());
+    json!({
+        "formatVersion": 1,
+        "name": pc_name,
+        "model": format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH),
+        "platform": "windows",
+        "appVersion": app_version,
+        "lastSeen": now
+    })
+}
+
+pub fn build_section_payload(
+    section: &str,
+    state: &DesktopState,
+    meta: &SyncMeta,
+    now: u64,
+) -> Option<Value> {
+    let prev = meta.raw_sections.get(section);
+    match section {
+        "addons" => Some(build_addons_payload(state, prev)),
+        "profiles" => Some(build_profiles_payload(state, prev)),
+        "favorites" => Some(build_favorites_payload(state, meta, prev, now)),
+        "progress" => Some(build_progress_payload(state, meta, prev, now)),
+        "collections" => Some(build_collections_payload(state, prev)),
+        "plugins" => Some(build_plugins_payload(state, meta, prev, now)),
+        "settings" => Some(build_settings_payload(state, meta, prev)),
+        "settings_desktop" => Some(build_settings_desktop_payload(state, prev)),
+        _ => None,
+    }
+}
+
+// =========================================================================
+// Apply / Merge Remote Section into DesktopState + SyncMeta
+// =========================================================================
+
+fn make_unresolved_addon(manifest_url: String, name: String, enabled: bool, priority: usize) -> InstalledAddon {
+    InstalledAddon {
+        id: format!("unresolved:{priority}"),
+        name,
+        version: String::new(),
+        description: String::new(),
+        logo: None,
+        manifest_url,
+        base_url: String::new(),
+        enabled,
+        priority,
+        types: Vec::new(),
+        supports_meta: false,
+        supports_stream: false,
+        supports_subtitles: false,
+        catalogs: Vec::new(),
+        unresolved: true,
+    }
+}
+
+fn make_unresolved_plugin_repo(
+    repo_id: String,
+    manifest_url: String,
+    enabled: bool,
+    order: usize,
+    accepted_at: Option<u64>,
+    updated_at: u64,
+    plugins_val: &Value,
+) -> PluginRepository {
+    let plugins: Vec<PluginItem> = plugins_val
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let pid = p["pluginId"].as_str()?.trim().to_string();
+                    Some(PluginItem {
+                        id: pid.clone(),
+                        name: pid,
+                        version: String::new(),
+                        script_url: String::new(),
+                        sha256: None,
+                        types: Vec::new(),
+                        hosts: Vec::new(),
+                        enabled: p["enabled"].as_bool().unwrap_or(true),
+                        order: p["order"].as_u64().map(|o| o as usize).unwrap_or(i),
+                        consecutive_failures: 0,
+                        auto_disabled: false,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    PluginRepository {
+        id: repo_id.clone(),
+        name: repo_id,
+        version: String::new(),
+        description: String::new(),
+        manifest_url,
+        enabled,
+        order,
+        accepted_at,
+        updated_at,
+        plugins,
+        unresolved: true,
+    }
+}
+
+/// Pre-resolved remote section ready to be applied cleanly under `STATE_LOCK` (no network I/O under lock).
+#[derive(Clone)]
+pub enum ResolvedRemoteSection {
+    Addons {
+        raw: Value,
+        addons: Option<Vec<InstalledAddon>>,
+        hidden_catalog_keys: Option<Vec<String>>,
+        home_row_order: Option<Vec<String>>,
+    },
+    Plugins {
+        raw: Value,
+        fetched_repos: HashMap<String, PluginRepository>,
+    },
+    Generic {
+        section: String,
+        raw: Value,
+    },
+}
+
+pub async fn resolve_remote_section_io(
+    client: &Client,
+    section: &str,
+    obj: Value,
+    snapshot: &DesktopState,
+) -> ResolvedRemoteSection {
+    match section {
+        "addons" => {
+            let addons = if let Some(arr) = obj["addons"].as_array() {
+                let mut specs: Vec<(String, String, bool, usize)> = arr
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, item)| {
+                        let murl = item["manifestUrl"].as_str()?.trim().to_string();
+                        if murl.is_empty() {
+                            return None;
+                        }
+                        let name = item["name"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(&murl)
+                            .to_string();
+                        let enabled = item["enabled"].as_bool().unwrap_or(true);
+                        let order = item["order"].as_u64().map(|o| o as usize).unwrap_or(idx);
+                        Some((murl, name, enabled, order))
+                    })
+                    .collect();
+                specs.sort_by_key(|(_, _, _, o)| *o);
+
+                let existing_by_url: HashMap<String, InstalledAddon> = snapshot
+                    .addons
+                    .iter()
+                    .map(|a| (a.manifest_url.clone(), a.clone()))
+                    .collect();
+
+                let futs = specs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(priority, (murl, name, enabled, _))| {
+                        let c = client.clone();
+                        let cached = existing_by_url.get(&murl).cloned();
+                        async move {
+                            // B1: Reuse resolved cache; retry unresolved placeholders; never drop on failure!
+                            if let Some(mut ex) = cached {
+                                if !ex.unresolved {
+                                    ex.enabled = enabled;
+                                    ex.priority = priority;
+                                    return ex;
+                                }
+                            }
+                            match fetch_manifest_with_client(&c, &murl).await {
+                                Ok(mut addon) => {
+                                    addon.enabled = enabled;
+                                    addon.priority = priority;
+                                    addon.unresolved = false;
+                                    addon
+                                }
+                                Err(_) => make_unresolved_addon(murl, name, enabled, priority),
+                            }
+                        }
+                    });
+                Some(join_all(futs).await)
+            } else {
+                None
+            };
+
+            let hidden_catalog_keys = obj["hiddenCatalogKeys"].as_array().map(|hidden| {
+                hidden
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            });
+            let home_row_order = obj["homeRowOrder"].as_array().map(|order| {
+                order
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            });
+            ResolvedRemoteSection::Addons {
+                raw: obj,
+                addons,
+                hidden_catalog_keys,
+                home_row_order,
+            }
+        }
+        "plugins" => {
+            let mut fetched_repos = HashMap::new();
+            if let Some(arr) = obj["repositories"].as_array() {
+                let existing_by_id: HashMap<String, PluginRepository> = snapshot
+                    .plugin_repos
+                    .iter()
+                    .map(|r| (r.id.clone(), r.clone()))
+                    .collect();
+                for r in arr {
+                    if r["deleted"].as_bool().unwrap_or(false) {
+                        continue;
+                    }
+                    let Some(repo_id) = r["repoId"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let murl = r["manifestUrl"].as_str().unwrap_or_default().trim();
+                    if murl.is_empty() {
+                        continue;
+                    }
+                    let r_ts = r["updatedAt"].as_u64().unwrap_or(0);
+                    if let Some(ex) = existing_by_id.get(repo_id) {
+                        if !ex.unresolved {
+                            fetched_repos.insert(repo_id.to_string(), ex.clone());
+                            continue;
+                        }
+                    }
+                    if let Ok(repo) = fetch_and_validate_repo_manifest(client, murl, r_ts).await {
+                        fetched_repos.insert(repo_id.to_string(), repo);
+                    }
+                }
+            }
+            ResolvedRemoteSection::Plugins {
+                raw: obj,
+                fetched_repos,
+            }
+        }
+        _ => ResolvedRemoteSection::Generic {
+            section: section.to_string(),
+            raw: obj,
+        },
+    }
+}
+
+pub fn apply_resolved_section_to_state(
+    resolved: ResolvedRemoteSection,
+    state: &mut DesktopState,
+    meta: &mut SyncMeta,
+    now: u64,
+) {
+    match resolved {
+        ResolvedRemoteSection::Addons {
+            raw,
+            addons,
+            hidden_catalog_keys,
+            home_row_order,
+        } => {
+            meta.raw_sections.insert("addons".to_string(), raw);
+            if let Some(a) = addons {
+                state.addons = a;
+            }
+            if let Some(h) = hidden_catalog_keys {
+                state.hidden_catalog_keys = h;
+            }
+            if let Some(o) = home_row_order {
+                state.home_row_order = o;
+            }
+        }
+        ResolvedRemoteSection::Plugins { raw, fetched_repos } => {
+            meta.raw_sections.insert("plugins".to_string(), raw.clone());
+            merge_plugins_resolved(&raw, &fetched_repos, state, meta, now);
+        }
+        ResolvedRemoteSection::Generic { section, raw } => {
+            meta.raw_sections.insert(section.clone(), raw.clone());
+            match section.as_str() {
+                "profiles" => {
+                    if let Some(arr) = raw["profiles"].as_array() {
+                        let parsed: Vec<UserProfile> = arr
+                            .iter()
+                            .filter_map(|p| {
+                                let id = p["id"].as_str()?.trim().to_string();
+                                let name = p["name"].as_str()?.trim().to_string();
+                                if id.is_empty() || name.is_empty() {
+                                    return None;
+                                }
+                                Some(UserProfile {
+                                    id,
+                                    name,
+                                    avatar_color_hex: p["avatarColorHex"].as_u64().unwrap_or(0xFF345372),
+                                    avatar_key: p["avatarKey"].as_str().map(|s| s.to_string()),
+                                    avatar_url: p["avatarUrl"]
+                                        .as_str()
+                                        .filter(|u| u.to_lowercase().starts_with("https://"))
+                                        .map(|s| s.to_string()),
+                                    background_key: p["backgroundKey"].as_str().map(|s| s.to_string()),
+                                    background_url: p["backgroundUrl"]
+                                        .as_str()
+                                        .filter(|u| u.to_lowercase().starts_with("https://"))
+                                        .map(|s| s.to_string()),
+                                })
+                            })
+                            .collect();
+                        if !parsed.is_empty() {
+                            state.profiles = parsed;
+                            if !state.profiles.iter().any(|p| p.id == state.active_profile_id) {
+                                state.active_profile_id = state.profiles[0].id.clone();
+                            }
+                        }
+                    }
+                }
+                "favorites" => merge_favorites_from_remote(&raw, state, meta, now),
+                "progress" => merge_progress_from_remote(&raw, state, meta, now),
+                "collections" => {
+                    if let Some(arr) = raw["collections"].as_array() {
+                        state.collections = arr
+                            .iter()
+                            .filter_map(|c| serde_json::from_value::<HomeCollection>(c.clone()).ok())
+                            .collect();
+                    }
+                }
+                "settings" => {
+                    if let Some(theme) = raw["values"]["theme"].as_str() {
+                        let upper = theme.trim().to_ascii_uppercase();
+                        if is_known_android_theme(&upper) {
+                            state.theme = upper;
+                        }
+                    }
+                    if let Some(lang) = raw["values"]["language"].as_str() {
+                        match lang.trim().to_ascii_uppercase().as_str() {
+                            "ARABIC" | "AR" => state.language = "ar".to_string(),
+                            "ENGLISH" | "EN" => state.language = "en".to_string(),
+                            // B4: Keep local language for SYSTEM / FRENCH / etc. without overwriting remote!
+                            _ => {}
+                        }
+                    }
+                    meta.last_synced_theme = Some(state.theme.clone());
+                    meta.last_synced_language = Some(state.language.clone());
+                }
+                "settings_desktop" => apply_settings_desktop(&raw, state),
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn merge_favorites_from_remote(
+    obj: &Value,
+    state: &mut DesktopState,
+    meta: &mut SyncMeta,
+    now: u64,
+) {
+    let Some(arr) = obj["items"].as_array() else {
+        return;
+    };
+    let mut live_by_key: HashMap<(String, String), FavoriteItem> = state
+        .favorites
+        .iter()
+        .map(|f| ((f.profile_id.clone(), f.content_id.clone()), f.clone()))
+        .collect();
+    let mut tomb_by_key: HashMap<(String, String), u64> = meta
+        .favorite_tombstones
+        .iter()
+        .map(|t| ((t.profile_id.clone(), t.content_id.clone()), t.updated_at))
+        .collect();
+
+    for it in arr {
+        let Some(cid) = it["contentId"].as_str() else {
+            continue;
+        };
+        let pid = it["profileId"].as_str().unwrap_or("main").to_string();
+        let key = (pid.clone(), cid.to_string());
+        let r_ts = it["updatedAt"].as_u64().unwrap_or(0);
+        let r_del = it["deleted"].as_bool().unwrap_or(false);
+
+        let local_live_ts = live_by_key.get(&key).map(|f| f.updated_at);
+        let local_tomb_ts = tomb_by_key.get(&key).copied();
+        let local_ts = local_live_ts.into_iter().chain(local_tomb_ts).max().unwrap_or(0);
+
+        if local_ts > r_ts {
+            continue;
+        }
+        if r_del {
+            live_by_key.remove(&key);
+            tomb_by_key.insert(key, r_ts);
+        } else {
+            tomb_by_key.remove(&key);
+            live_by_key.insert(
+                key,
+                FavoriteItem {
+                    profile_id: pid,
+                    content_id: cid.to_string(),
+                    title: it["title"].as_str().unwrap_or("Untitled").to_string(),
+                    media_type: it["mediaType"].as_str().unwrap_or("movie").to_string(),
+                    poster_url: it["posterUrl"].as_str().map(|s| s.to_string()),
+                    backdrop_url: it["backdropUrl"].as_str().map(|s| s.to_string()),
+                    year: it["year"].as_str().map(|s| s.to_string()),
+                    rating: it["rating"].as_str().map(|s| s.to_string()),
+                    updated_at: r_ts,
+                },
+            );
+        }
+    }
+
+    state.favorites = live_by_key.into_values().collect();
+    state.favorites.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    meta.favorite_tombstones = tomb_by_key
+        .into_iter()
+        .map(|((profile_id, content_id), updated_at)| ItemTombstone {
+            profile_id,
+            content_id,
+            updated_at,
+        })
+        .collect();
+    prune_tombstones(meta, now);
+}
+
+pub fn merge_progress_from_remote(
+    obj: &Value,
+    state: &mut DesktopState,
+    meta: &mut SyncMeta,
+    now: u64,
+) {
+    let Some(arr) = obj["items"].as_array() else {
+        return;
+    };
+    let mut live_by_key: HashMap<(String, String), WatchProgressItem> = state
+        .progress
+        .iter()
+        .map(|p| ((p.profile_id.clone(), p.content_id.clone()), p.clone()))
+        .collect();
+    let mut tomb_by_key: HashMap<(String, String), u64> = meta
+        .progress_tombstones
+        .iter()
+        .map(|t| ((t.profile_id.clone(), t.content_id.clone()), t.updated_at))
+        .collect();
+
+    for it in arr {
+        let Some(cid) = it["contentId"].as_str() else {
+            continue;
+        };
+        let pid = it["profileId"].as_str().unwrap_or("main").to_string();
+        let key = (pid.clone(), cid.to_string());
+        let r_ts = it["updatedAt"].as_u64().unwrap_or(0);
+        let r_del = it["deleted"].as_bool().unwrap_or(false);
+
+        let local_live_ts = live_by_key.get(&key).map(|p| p.updated_at);
+        let local_tomb_ts = tomb_by_key.get(&key).copied();
+        let local_ts = local_live_ts.into_iter().chain(local_tomb_ts).max().unwrap_or(0);
+
+        if local_ts > r_ts {
+            continue;
+        }
+        if r_del {
+            live_by_key.remove(&key);
+            tomb_by_key.insert(key, r_ts);
+        } else {
+            tomb_by_key.remove(&key);
+            live_by_key.insert(
+                key,
+                WatchProgressItem {
+                    profile_id: pid,
+                    content_id: cid.to_string(),
+                    title: it["title"].as_str().unwrap_or("Untitled").to_string(),
+                    media_type: it["mediaType"].as_str().unwrap_or("movie").to_string(),
+                    poster_url: it["posterUrl"].as_str().map(|s| s.to_string()),
+                    backdrop_url: it["backdropUrl"].as_str().map(|s| s.to_string()),
+                    position_ms: it["positionMs"].as_u64().unwrap_or(0),
+                    duration_ms: it["durationMs"].as_u64().unwrap_or(0),
+                    episode_id: it["episodeId"].as_str().map(|s| s.to_string()),
+                    episode_label: it["episodeLabel"].as_str().map(|s| s.to_string()),
+                    updated_at: r_ts,
+                },
+            );
+        }
+    }
+
+    state.progress = live_by_key.into_values().collect();
+    state.progress.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    meta.progress_tombstones = tomb_by_key
+        .into_iter()
+        .map(|((profile_id, content_id), updated_at)| ItemTombstone {
+            profile_id,
+            content_id,
+            updated_at,
+        })
+        .collect();
+    prune_tombstones(meta, now);
+}
+
+fn merge_plugins_resolved(
+    obj: &Value,
+    fetched_repos: &HashMap<String, PluginRepository>,
+    state: &mut DesktopState,
+    meta: &mut SyncMeta,
+    now: u64,
+) {
+    let Some(arr) = obj["repositories"].as_array() else {
+        return;
+    };
+    let mut live_by_id: HashMap<String, PluginRepository> = state
+        .plugin_repos
+        .iter()
+        .map(|r| (r.id.clone(), r.clone()))
+        .collect();
+    let mut tomb_by_id: HashMap<String, u64> = meta
+        .plugin_tombstones
+        .iter()
+        .map(|t| (t.repo_id.clone(), t.updated_at))
+        .collect();
+
+    for (idx, r) in arr.iter().enumerate() {
+        let Some(repo_id) = r["repoId"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let r_ts = r["updatedAt"].as_u64().unwrap_or(0);
+        let r_del = r["deleted"].as_bool().unwrap_or(false);
+
+        let local_live_ts = live_by_id.get(repo_id).map(|x| x.updated_at);
+        let local_tomb_ts = tomb_by_id.get(repo_id).copied();
+        let local_ts = local_live_ts.into_iter().chain(local_tomb_ts).max().unwrap_or(0);
+
+        if local_ts > r_ts || (local_ts == r_ts && !r_del && local_tomb_ts == Some(local_ts)) {
+            continue;
+        }
+        if r_del {
+            live_by_id.remove(repo_id);
+            tomb_by_id.insert(repo_id.to_string(), r_ts);
+        } else {
+            tomb_by_id.remove(repo_id);
+            let murl = r["manifestUrl"].as_str().unwrap_or_default().trim();
+            if murl.is_empty() {
+                continue;
+            }
+            let enabled = r["enabled"].as_bool().unwrap_or(true);
+            let order = r["order"].as_u64().map(|o| o as usize).unwrap_or(idx);
+            let accepted_at = r["acceptedAt"].as_u64();
+
+            // B1: If fetch failed, keep a placeholder repo instead of dropping it!
+            let mut repo = fetched_repos.get(repo_id).cloned().unwrap_or_else(|| {
+                make_unresolved_plugin_repo(
+                    repo_id.to_string(),
+                    murl.to_string(),
+                    enabled,
+                    order,
+                    accepted_at,
+                    r_ts,
+                    &r["plugins"],
+                )
+            });
+            repo.enabled = enabled;
+            repo.order = order;
+            repo.accepted_at = accepted_at;
+            repo.updated_at = r_ts;
+            if let Some(carr) = r["plugins"].as_array() {
+                for item in &mut repo.plugins {
+                    if let Some(ch) = carr
+                        .iter()
+                        .find(|x| x["pluginId"].as_str() == Some(item.id.as_str()))
+                    {
+                        item.enabled = ch["enabled"].as_bool().unwrap_or(true);
+                        if let Some(o) = ch["order"].as_u64() {
+                            item.order = o as usize;
+                        }
+                    }
+                }
+                repo.plugins.sort_by_key(|p| p.order);
+            }
+            live_by_id.insert(repo_id.to_string(), repo);
+        }
+    }
+
+    let mut repos: Vec<PluginRepository> = live_by_id.into_values().collect();
+    repos.sort_by_key(|r| r.order);
+    state.plugin_repos = repos;
+    meta.plugin_tombstones = tomb_by_id
+        .into_iter()
+        .map(|(repo_id, updated_at)| PluginTombstone { repo_id, updated_at })
+        .collect();
+    prune_tombstones(meta, now);
+}
+
+pub fn apply_settings_desktop(obj: &Value, state: &mut DesktopState) {
+    let Some(vals) = obj["values"].as_object() else {
+        return;
+    };
+    if let Some(scale) = vals.get("uiScalePercent").and_then(|v| v.as_u64()) {
+        state.ui_scale_percent = (scale as u32).clamp(75, 100);
+    }
+    if vals.get("amoledModeVersion").and_then(|v| v.as_u64()) == Some(1) {
+        if let Some(am) = vals.get("amoledPureBlack").and_then(|v| v.as_bool()) {
+            state.amoled_pure_black = am;
+        }
+    }
+    if let Some(nav) = vals.get("navigationStyle").and_then(|v| v.as_str()) {
+        if matches!(nav, "SIDEBAR_LEFT" | "SIDEBAR_COLLAPSED" | "TOP_BAR") {
+            state.navigation_style = nav.to_string();
+        }
+    }
+    if let Some(ah) = vals.get("sidebarAutoHide").and_then(|v| v.as_bool()) {
+        state.sidebar_auto_hide = ah;
+    }
+    if let Some(pe) = vals.get("pluginsEnabled").and_then(|v| v.as_bool()) {
+        state.plugins_enabled = pe;
+    }
+    if let Some(sp) = vals
+        .get("subtitlePrefs")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    {
+        state.subtitle_prefs = sp;
+    }
+    if let Some(pp) = vals
+        .get("playbackPrefs")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    {
+        state.playback_prefs = pp;
+    }
+    if let Some(hp) = vals
+        .get("homePrefs")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+    {
+        state.home_prefs = hp;
+    }
+}
+
+// =========================================================================
+// HTTP Sync Operations (parameterized by base_url for offline unit testing)
+// =========================================================================
+
+fn decode_enc_key(session: &StoredAccountSession) -> Result<[u8; 32], String> {
+    let vec = b64url_decode(&session.enc_key_b64)?;
+    if vec.len() != 32 {
+        return Err("Invalid stored encryption key; please sign in again".to_string());
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&vec);
+    Ok(key)
+}
+
+async fn send_authed(
+    client: &Client,
+    config_dir: &PathBuf,
+    session: &mut StoredAccountSession,
+    build: impl Fn(&str) -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, String> {
+    let mut resp = build(&session.access_token)
+        .header("apikey", PUBLISHABLE_KEY)
+        .send()
+        .await
+        .map_err(|e| format!("Sync network error: {e}"))?;
+    if resp.status().as_u16() == 401 {
+        *session = refresh_access_token(client, config_dir, session).await?;
+        resp = build(&session.access_token)
+            .header("apikey", PUBLISHABLE_KEY)
+            .send()
+            .await
+            .map_err(|e| format!("Sync network error: {e}"))?;
+    }
+    Ok(resp)
+}
+
+async fn fetch_sections_from(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    session: &mut StoredAccountSession,
+    sections: &[&str],
+) -> Result<Vec<Value>, String> {
+    let list = sections.join(",");
+    let url = format!(
+        "{base_url}/rest/v1/quern_sync_sections?user_id=eq.{}&section=in.({list})&select=section,revision,encrypted,payload,updated_at",
+        urlencoding::encode(&session.user_id)
+    );
+    let resp = send_authed(client, config_dir, session, |tok| {
+        client.get(&url).header("Authorization", format!("Bearer {tok}"))
+    })
+    .await?;
+    if !resp.status().is_success() {
+        return Err(format!("Sync pull failed ({})", resp.status()));
+    }
+    resp.json::<Vec<Value>>()
+        .await
+        .map_err(|e| format!("Sync parse error: {e}"))
+}
+
+enum UploadOutcome {
+    Saved(i64),
+    Conflict,
+}
+
+async fn upload_section_once(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    session: &mut StoredAccountSession,
+    enc_key: &[u8; 32],
+    device_id: &str,
+    section: &str,
+    encrypted: bool,
+    last_rev: i64,
+    payload_val: &Value,
+) -> Result<UploadOutcome, String> {
+    let plain = serde_json::to_string(payload_val).map_err(|e| e.to_string())?;
+    let payload_str = if encrypted {
+        encrypt_v1(&plain, enc_key)?
+    } else {
+        plain
+    };
+
+    let insert = last_rev <= 0;
+    let url = if insert {
+        format!("{base_url}/rest/v1/quern_sync_sections")
+    } else {
+        format!(
+            "{base_url}/rest/v1/quern_sync_sections?user_id=eq.{}&section=eq.{}&revision=eq.{}",
+            urlencoding::encode(&session.user_id),
+            urlencoding::encode(section),
+            last_rev
+        )
+    };
+
+    let body = if insert {
+        json!({
+            "user_id": session.user_id,
+            "section": section,
+            "payload": payload_str,
+            "encrypted": encrypted,
+            "updated_by": device_id
+        })
+    } else {
+        json!({
+            "payload": payload_str,
+            "encrypted": encrypted,
+            "updated_by": device_id
+        })
+    };
+
+    let resp = send_authed(client, config_dir, session, |tok| {
+        let req = if insert {
+            client.post(&url)
+        } else {
+            client.patch(&url)
+        };
+        req.header("Authorization", format!("Bearer {tok}"))
+            .header("Prefer", "return=representation")
+            .header("Content-Type", "application/json")
+            .json(&body)
+    })
+    .await?;
+
+    let status = resp.status();
+    if status.as_u16() == 409 {
+        return Ok(UploadOutcome::Conflict);
+    }
+    if !status.is_success() {
+        return Err(format!("Sync push failed for {section} ({status})"));
+    }
+    let rows: Vec<Value> = resp.json().await.unwrap_or_default();
+    let Some(first) = rows.first() else {
+        return Ok(UploadOutcome::Conflict);
+    };
+    let new_rev = first["revision"].as_i64().unwrap_or(last_rev + 1);
+    Ok(UploadOutcome::Saved(new_rev))
+}
+
+fn decode_row_payload(row: &Value, encrypted: bool, enc_key: &[u8; 32]) -> Option<String> {
+    let payload_str = match row["payload"].as_str() {
+        Some(s) => s.to_string(),
+        None => match row.get("payload") {
+            Some(v) if !v.is_null() => v.to_string(),
+            _ => return None,
+        },
+    };
+    if encrypted {
+        decrypt_v1(&payload_str, enc_key)
+    } else {
+        Some(payload_str)
+    }
+}
+
+pub struct PushSectionResult {
+    pub pushed: bool,
+    pub remote_merged: Option<ResolvedRemoteSection>,
+}
+
+pub async fn push_section_with_conflict_retry(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    session: &mut StoredAccountSession,
+    enc_key: &[u8; 32],
+    section: &str,
+    encrypted: bool,
+    state: &mut DesktopState,
+    meta: &mut SyncMeta,
+    now: u64,
+) -> Result<PushSectionResult, String> {
+    let Some(local_payload) = build_section_payload(section, state, meta, now) else {
+        return Ok(PushSectionResult {
+            pushed: false,
+            remote_merged: None,
+        });
+    };
+    let h = hash_json(&local_payload);
+    if meta.hashes.get(section).map(|s| s.as_str()) == Some(h.as_str()) {
+        return Ok(PushSectionResult {
+            pushed: false,
+            remote_merged: None,
+        });
+    }
+
+    let last_rev = meta.revisions.get(section).copied().unwrap_or(0);
+    match upload_section_once(
+        base_url,
+        client,
+        config_dir,
+        session,
+        enc_key,
+        &meta.device_id,
+        section,
+        encrypted,
+        last_rev,
+        &local_payload,
+    )
+    .await?
+    {
+        UploadOutcome::Saved(new_rev) => {
+            meta.revisions.insert(section.to_string(), new_rev);
+            meta.hashes.insert(section.to_string(), h);
+            meta.raw_sections.insert(section.to_string(), local_payload);
+            if section == "settings" {
+                meta.last_synced_theme = Some(state.theme.clone());
+                meta.last_synced_language = Some(state.language.clone());
+            }
+            return Ok(PushSectionResult {
+                pushed: true,
+                remote_merged: None,
+            });
+        }
+        UploadOutcome::Conflict => {
+            // Pull latest server row, merge, rebuild, and retry ONCE
+            let remote_rows =
+                fetch_sections_from(base_url, client, config_dir, session, &[section]).await?;
+            let mut merged_for_caller: Option<ResolvedRemoteSection> = None;
+            if let Some(row) = remote_rows.first() {
+                let remote_rev = row["revision"].as_i64().unwrap_or(0);
+                let remote_enc = row["encrypted"].as_bool().unwrap_or(false);
+                if let Some(plain) = decode_row_payload(row, remote_enc, enc_key) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&plain) {
+                        let resolved1 = resolve_remote_section_io(client, section, val.clone(), state).await;
+                        apply_resolved_section_to_state(resolved1, state, meta, now);
+                        merged_for_caller = Some(resolve_remote_section_io(client, section, val, state).await);
+                    }
+                }
+                meta.revisions.insert(section.to_string(), remote_rev);
+            } else {
+                meta.revisions.insert(section.to_string(), 0);
+            }
+
+            let Some(merged_payload) = build_section_payload(section, state, meta, now) else {
+                return Ok(PushSectionResult {
+                    pushed: false,
+                    remote_merged: merged_for_caller,
+                });
+            };
+            let merged_hash = hash_json(&merged_payload);
+            let retry_rev = meta.revisions.get(section).copied().unwrap_or(0);
+            match upload_section_once(
+                base_url,
+                client,
+                config_dir,
+                session,
+                enc_key,
+                &meta.device_id,
+                section,
+                encrypted,
+                retry_rev,
+                &merged_payload,
+            )
+            .await?
+            {
+                UploadOutcome::Saved(new_rev) => {
+                    meta.revisions.insert(section.to_string(), new_rev);
+                    meta.hashes.insert(section.to_string(), merged_hash);
+                    meta.raw_sections.insert(section.to_string(), merged_payload);
+                    if section == "settings" {
+                        meta.last_synced_theme = Some(state.theme.clone());
+                        meta.last_synced_language = Some(state.language.clone());
+                    }
+                    Ok(PushSectionResult {
+                        pushed: true,
+                        remote_merged: merged_for_caller,
+                    })
+                }
+                UploadOutcome::Conflict => {
+                    Err(format!("Sync conflict persisted for section '{section}'"))
+                }
+            }
+        }
+    }
+}
+
+async fn write_device_row(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    session: &mut StoredAccountSession,
+    device_id: &str,
+    app_version: &str,
+    now: u64,
+) -> Result<(), String> {
+    let payload = serde_json::to_string(&build_device_payload(app_version, now))
+        .map_err(|e| e.to_string())?;
+    let body = json!({
+        "user_id": session.user_id,
+        "section": format!("device_{device_id}"),
+        "payload": payload,
+        "encrypted": false,
+        "updated_by": device_id
+    });
+    let url = format!("{base_url}/rest/v1/quern_sync_sections?on_conflict=user_id,section");
+    let resp = send_authed(client, config_dir, session, |tok| {
+        client
+            .post(&url)
+            .header("Authorization", format!("Bearer {tok}"))
+            .header("Prefer", "resolution=merge-duplicates,return=minimal")
+            .header("Content-Type", "application/json")
+            .json(&body)
+    })
+    .await?;
+    if !resp.status().is_success() {
+        return Err(format!("Failed writing device row ({})", resp.status()));
+    }
+    Ok(())
+}
+
+/// B3: Lock-safe full two-way sync.
+/// Snapshots state under `state_lock`, runs all network I/O outside the lock,
+/// then re-reads the latest disk state under `state_lock` and applies only remote merges
+/// so concurrent local saves (e.g. playback progress) are never overwritten.
+/// Also persists `sync_meta` even when individual section pushes fail, and reports per-section errors.
+pub async fn sync_all_two_way_locked(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    app_version: &str,
+    state_lock: &AsyncMutex<()>,
+    read_disk: impl Fn() -> DesktopState,
+    write_disk: impl Fn(&DesktopState) -> Result<(), String>,
+) -> Result<SyncRunOutcome, String> {
+    let (mut session, enc_key, mut working_state, mut meta, now) = {
+        let _guard = state_lock.lock().await;
+        let session = load_session(config_dir).ok_or("Not signed in")?;
+        let enc_key = decode_enc_key(&session)?;
+        let mut meta = load_sync_meta(config_dir);
+        let now = now_ms();
+        prune_tombstones(&mut meta, now);
+        if meta.sync_user_id != session.user_id {
+            meta.sync_user_id = session.user_id.clone();
+            meta.revisions.clear();
+            meta.hashes.clear();
+            meta.raw_sections.clear();
+            meta.favorite_tombstones.clear();
+            meta.progress_tombstones.clear();
+            meta.plugin_tombstones.clear();
+            meta.last_synced_theme = None;
+            meta.last_synced_language = None;
+        }
+        let snapshot = read_disk();
+        (session, enc_key, snapshot, meta, now)
+    };
+
+    // Network I/O outside lock
+    let section_keys: Vec<&str> = ACTIVE_SECTIONS.iter().map(|(k, _)| *k).collect();
+    let rows =
+        fetch_sections_from(base_url, client, config_dir, &mut session, &section_keys).await?;
+
+    let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
+    let mut section_errors: Vec<String> = Vec::new();
+
+    for row in rows {
+        let Some(sec) = row["section"].as_str() else {
+            continue;
+        };
+        let rev = row["revision"].as_i64().unwrap_or(0);
+        let last_seen = meta.revisions.get(sec).copied().unwrap_or(0);
+        let has_unresolved = (sec == "addons" && working_state.addons.iter().any(|a| a.unresolved))
+            || (sec == "plugins" && working_state.plugin_repos.iter().any(|r| r.unresolved));
+        if rev <= last_seen && !has_unresolved {
+            continue;
+        }
+        let enc = row["encrypted"].as_bool().unwrap_or(false);
+        if let Some(plain) = decode_row_payload(&row, enc, &enc_key) {
+            if let Ok(val) = serde_json::from_str::<Value>(&plain) {
+                let resolved =
+                    resolve_remote_section_io(client, sec, val, &working_state).await;
+                apply_resolved_section_to_state(resolved.clone(), &mut working_state, &mut meta, now);
+                remote_merges_for_commit.push(resolved);
+                meta.revisions.insert(sec.to_string(), rev);
+                if let Some(rebuilt) = build_section_payload(sec, &working_state, &meta, now) {
+                    meta.hashes.insert(sec.to_string(), hash_json(&rebuilt));
+                }
+            }
+        }
+    }
+
+    // Push changed sections independently so one failing section never stops the others
+    for &(sec, enc) in ACTIVE_SECTIONS {
+        match push_section_with_conflict_retry(
+            base_url,
+            client,
+            config_dir,
+            &mut session,
+            &enc_key,
+            sec,
+            enc,
+            &mut working_state,
+            &mut meta,
+            now,
+        )
+        .await
+        {
+            Ok(res) => {
+                if let Some(merged) = res.remote_merged {
+                    remote_merges_for_commit.push(merged);
+                }
+            }
+            Err(e) => {
+                section_errors.push(format!("{sec}: {e}"));
+            }
+        }
+    }
+
+    if let Err(e) = write_device_row(
+        base_url,
+        client,
+        config_dir,
+        &mut session,
+        &meta.device_id,
+        app_version,
+        now,
+    )
+    .await
+    {
+        section_errors.push(format!("device: {e}"));
+    }
+
+    // Re-acquire lock, re-read latest disk state, apply ONLY remote merges, ALWAYS save sync_meta
+    let _guard = state_lock.lock().await;
+    let mut latest = read_disk();
+    let disk_meta = load_sync_meta(config_dir);
+    let state_changed = !remote_merges_for_commit.is_empty();
+    for resolved in remote_merges_for_commit {
+        apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
+    }
+    merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
+    latest.last_sync_at = now;
+    save_sync_meta(config_dir, &meta)?;
+    write_disk(&latest)?;
+
+    Ok(SyncRunOutcome {
+        session,
+        state: latest,
+        state_changed,
+        section_errors,
+    })
+}
+
+/// B3: Lock-safe debounced push of pending local sections.
+pub async fn push_pending_sections_locked(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    state_lock: &AsyncMutex<()>,
+    read_disk: impl Fn() -> DesktopState,
+    write_disk: impl Fn(&DesktopState) -> Result<(), String>,
+) -> Result<SyncRunOutcome, String> {
+    let (mut session, enc_key, mut working_state, mut meta, now) = {
+        let _guard = state_lock.lock().await;
+        let session = load_session(config_dir).ok_or("Not signed in")?;
+        let enc_key = decode_enc_key(&session)?;
+        let mut meta = load_sync_meta(config_dir);
+        let now = now_ms();
+        prune_tombstones(&mut meta, now);
+        let snapshot = read_disk();
+        (session, enc_key, snapshot, meta, now)
+    };
+
+    let mut pushed_any = false;
+    let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
+    let mut section_errors: Vec<String> = Vec::new();
+
+    for &(sec, enc) in ACTIVE_SECTIONS {
+        match push_section_with_conflict_retry(
+            base_url,
+            client,
+            config_dir,
+            &mut session,
+            &enc_key,
+            sec,
+            enc,
+            &mut working_state,
+            &mut meta,
+            now,
+        )
+        .await
+        {
+            Ok(res) => {
+                if res.pushed {
+                    pushed_any = true;
+                }
+                if let Some(merged) = res.remote_merged {
+                    remote_merges_for_commit.push(merged);
+                }
+            }
+            Err(e) => {
+                section_errors.push(format!("{sec}: {e}"));
+            }
+        }
+    }
+
+    // Re-acquire lock, re-read latest disk state, preserve any concurrent local edits!
+    let _guard = state_lock.lock().await;
+    let mut latest = read_disk();
+    let disk_meta = load_sync_meta(config_dir);
+    let state_changed = !remote_merges_for_commit.is_empty();
+    for resolved in remote_merges_for_commit {
+        apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
+    }
+    merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
+    if pushed_any || state_changed {
+        latest.last_sync_at = now;
+        write_disk(&latest)?;
+    }
+    save_sync_meta(config_dir, &meta)?;
+
+    Ok(SyncRunOutcome {
+        session,
+        state: latest,
+        state_changed,
+        section_errors,
+    })
+}
+
+/// Preserve any explicit tombstones recorded on disk while network I/O was in flight.
+fn merge_concurrent_disk_tombstones(
+    disk_meta: &SyncMeta,
+    meta: &mut SyncMeta,
+    latest: &DesktopState,
+    now: u64,
+) {
+    let live_favs: HashSet<(&str, &str)> = latest
+        .favorites
+        .iter()
+        .map(|f| (f.profile_id.as_str(), f.content_id.as_str()))
+        .collect();
+    for t in &disk_meta.favorite_tombstones {
+        if live_favs.contains(&(t.profile_id.as_str(), t.content_id.as_str())) {
+            continue;
+        }
+        if let Some(existing) = meta
+            .favorite_tombstones
+            .iter_mut()
+            .find(|x| x.profile_id == t.profile_id && x.content_id == t.content_id)
+        {
+            existing.updated_at = existing.updated_at.max(t.updated_at);
+        } else {
+            meta.favorite_tombstones.push(t.clone());
+        }
+    }
+
+    let live_prog: HashSet<(&str, &str)> = latest
+        .progress
+        .iter()
+        .map(|p| (p.profile_id.as_str(), p.content_id.as_str()))
+        .collect();
+    for t in &disk_meta.progress_tombstones {
+        if live_prog.contains(&(t.profile_id.as_str(), t.content_id.as_str())) {
+            continue;
+        }
+        if let Some(existing) = meta
+            .progress_tombstones
+            .iter_mut()
+            .find(|x| x.profile_id == t.profile_id && x.content_id == t.content_id)
+        {
+            existing.updated_at = existing.updated_at.max(t.updated_at);
+        } else {
+            meta.progress_tombstones.push(t.clone());
+        }
+    }
+
+    let live_repos: HashSet<&str> = latest.plugin_repos.iter().map(|r| r.id.as_str()).collect();
+    for t in &disk_meta.plugin_tombstones {
+        if live_repos.contains(t.repo_id.as_str()) {
+            continue;
+        }
+        if let Some(existing) = meta
+            .plugin_tombstones
+            .iter_mut()
+            .find(|x| x.repo_id == t.repo_id)
+        {
+            existing.updated_at = existing.updated_at.max(t.updated_at);
+        } else {
+            meta.plugin_tombstones.push(t.clone());
+        }
+    }
+
+    prune_tombstones(meta, now);
+}
+
+/// Sign out: flush pending pushes (unless `force == true`), best-effort server logout,
+/// clear DPAPI session and reset local sync meta while keeping `device_id`.
+pub async fn sign_out_with_flush(
+    client: &Client,
+    config_dir: &PathBuf,
+    state_lock: &AsyncMutex<()>,
+    read_disk: impl Fn() -> DesktopState,
+    force: bool,
+) -> Result<(), String> {
+    if !force {
+        let (mut session, enc_key, mut working_state, mut meta, now) = {
+            let _guard = state_lock.lock().await;
+            let Some(session) = load_session(config_dir) else {
+                clear_session(config_dir);
+                let _ = clear_sync_meta_for_sign_out(config_dir);
+                return Ok(());
+            };
+            let enc_key = decode_enc_key(&session)?;
+            let meta = load_sync_meta(config_dir);
+            let snapshot = read_disk();
+            (session, enc_key, snapshot, meta, now_ms())
+        };
+
+        // Reachability check + flush all dirty sections
+        let _ = fetch_sections_from(SUPABASE_URL, client, config_dir, &mut session, &["settings"]).await?;
+        for &(sec, enc) in ACTIVE_SECTIONS {
+            let _ = push_section_with_conflict_retry(
+                SUPABASE_URL,
+                client,
+                config_dir,
+                &mut session,
+                &enc_key,
+                sec,
+                enc,
+                &mut working_state,
+                &mut meta,
+                now,
+            )
+            .await?;
+        }
+        let _guard = state_lock.lock().await;
+        let _ = save_sync_meta(config_dir, &meta);
+    }
+
+    if let Some(mut session) = load_session(config_dir) {
+        let logout_url = format!("{SUPABASE_URL}/auth/v1/logout?scope=local");
+        let _ = send_authed(client, config_dir, &mut session, |tok| {
+            client
+                .post(&logout_url)
+                .header("Authorization", format!("Bearer {tok}"))
+        })
+        .await;
+    }
+
+    let _guard = state_lock.lock().await;
+    clear_session(config_dir);
+    let _ = clear_sync_meta_for_sign_out(config_dir);
+    Ok(())
+}
+
+/// Calls Supabase `rpc/quern_delete_my_account`, then clears local session and sync meta (keeping `device_id`).
+pub async fn delete_account_remote(
+    client: &Client,
+    config_dir: &PathBuf,
+    state_lock: &AsyncMutex<()>,
+) -> Result<(), String> {
+    let mut session = {
+        let _guard = state_lock.lock().await;
+        load_session(config_dir).ok_or("Not signed in")?
+    };
+    let url = format!("{SUPABASE_URL}/rest/v1/rpc/quern_delete_my_account");
+    let resp = send_authed(client, config_dir, &mut session, |tok| {
+        client
+            .post(&url)
+            .header("Authorization", format!("Bearer {tok}"))
+            .header("Content-Type", "application/json")
+            .json(&json!({}))
+    })
+    .await?;
+    if !resp.status().is_success() {
+        return Err(format!("Account deletion failed ({})", resp.status()));
+    }
+    let _guard = state_lock.lock().await;
+    clear_session(config_dir);
+    let _ = clear_sync_meta_for_sign_out(config_dir);
+    Ok(())
+}
+
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use crate::account::{save_session, StoredAccountSession};
+    use crate::addons::InstalledAddon;
+    use crate::crypto::b64url_encode;
+    use crate::plugins::{PluginItem, PluginRepository};
+    use crate::{CollectionFolder, HomeCollection};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "quern_sync_test_{}_{}_{}",
+            name,
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn sample_addon(id: &str, name: &str, url: &str, priority: usize) -> InstalledAddon {
+        InstalledAddon {
+            id: id.to_string(),
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            description: String::new(),
+            logo: None,
+            manifest_url: url.to_string(),
+            base_url: "https://example.invalid".to_string(),
+            enabled: true,
+            priority,
+            types: vec!["movie".to_string()],
+            supports_meta: true,
+            supports_stream: true,
+            supports_subtitles: false,
+            catalogs: Vec::new(),
+            unresolved: false,
+        }
+    }
+
+    fn make_test_session(enc_key: &[u8; 32]) -> StoredAccountSession {
+        StoredAccountSession {
+            user_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            email: "test@example.invalid".to_string(),
+            access_token: "test-access-token".to_string(),
+            refresh_token: "test-refresh-token".to_string(),
+            enc_key_b64: b64url_encode(enc_key),
+        }
+    }
+
+    #[test]
+    fn round_trip_all_sections_matches_android_format() {
+        let now = 1_750_000_000_000u64;
+        let mut state = DesktopState::default();
+        state.language = "ar".to_string();
+        state.theme = "SAPPHIRE".to_string();
+        state.ui_scale_percent = 90;
+        state.amoled_pure_black = true;
+        state.navigation_style = "TOP_BAR".to_string();
+        state.addons = vec![sample_addon(
+            "addon.a",
+            "Addon A",
+            "https://addon-a.example.invalid/manifest.json",
+            0,
+        )];
+        state.hidden_catalog_keys = vec!["addon.a::movie::popular".to_string()];
+        state.home_row_order = vec!["addon.a::movie::popular".to_string()];
+        state.profiles = vec![UserProfile {
+            id: "main".to_string(),
+            name: "Owner".to_string(),
+            avatar_color_hex: 0xFF123456,
+            avatar_key: Some("astronaut".to_string()),
+            avatar_url: None,
+            background_key: Some("crystal_sapphire".to_string()),
+            background_url: None,
+        }];
+        state.favorites = vec![FavoriteItem {
+            profile_id: "main".to_string(),
+            content_id: "tt0000001".to_string(),
+            title: "Sample Movie".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            year: Some("2024".to_string()),
+            rating: Some("8.1".to_string()),
+            updated_at: now,
+        }];
+        state.progress = vec![WatchProgressItem {
+            profile_id: "main".to_string(),
+            content_id: "tt0000002".to_string(),
+            title: "Sample Series".to_string(),
+            media_type: "series".to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            position_ms: 120_000,
+            duration_ms: 2_400_000,
+            episode_id: Some("tt0000002:1:2".to_string()),
+            episode_label: Some("S1E2".to_string()),
+            updated_at: now,
+        }];
+        state.collections = vec![HomeCollection {
+            id: "col-1".to_string(),
+            name: "Sci-Fi".to_string(),
+            pinned: true,
+            folders: vec![CollectionFolder {
+                id: "f-1".to_string(),
+                title: "Top".to_string(),
+                source: "DISCOVER".to_string(),
+                source_id: "878".to_string(),
+                discover_by: Some("GENRE".to_string()),
+                media_type: Some("MOVIE".to_string()),
+                sort: Some("POPULAR".to_string()),
+                image: None,
+            }],
+        }];
+        state.plugin_repos = vec![PluginRepository {
+            id: "repo-1".to_string(),
+            name: "Repo One".to_string(),
+            version: "1.0.0".to_string(),
+            description: String::new(),
+            manifest_url: "https://repo.example.invalid/repo.json".to_string(),
+            enabled: true,
+            order: 0,
+            accepted_at: Some(now),
+            updated_at: now,
+            plugins: vec![PluginItem {
+                id: "p-1".to_string(),
+                name: "Plugin One".to_string(),
+                version: "1.0.0".to_string(),
+                script_url: "https://repo.example.invalid/p1.js".to_string(),
+                sha256: None,
+                types: vec!["movie".to_string()],
+                hosts: vec!["api.example.invalid".to_string()],
+                enabled: true,
+                order: 0,
+                consecutive_failures: 0,
+                auto_disabled: false,
+            }],
+            unresolved: false,
+        }];
+
+        let meta = SyncMeta::default();
+        for &(sec, enc) in ACTIVE_SECTIONS {
+            let payload = build_section_payload(sec, &state, &meta, now).expect("payload");
+            let ver_key = if sec == "collections" { "version" } else { "formatVersion" };
+            assert_eq!(payload[ver_key], 1, "section {sec} must carry {ver_key}=1");
+            if enc {
+                let key = [7u8; 32];
+                let blob = encrypt_v1(&payload.to_string(), &key).expect("encrypt");
+                let dec_str = decrypt_v1(&blob, &key).expect("decrypt");
+                let dec: Value = serde_json::from_str(&dec_str).expect("parse json");
+                assert_eq!(dec, payload, "encrypted round-trip mismatch on {sec}");
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_unknown_android_fields_on_rewrite() {
+        let now = 1_750_000_000_000u64;
+        let mut state = DesktopState::default();
+        let mut meta = SyncMeta::default();
+
+        // Simulate Android-authored settings with extra fields
+        let remote_settings = json!({
+            "version": 1,
+            "values": {
+                "language": "ENGLISH",
+                "theme": "SAPPHIRE",
+                "playerBufferMs": 45000,
+                "androidTvOnlyFlag": true
+            }
+        });
+        apply_resolved_section_to_state(
+            ResolvedRemoteSection::Generic {
+                section: "settings".to_string(),
+                raw: remote_settings,
+            },
+            &mut state,
+            &mut meta,
+            now,
+        );
+        assert_eq!(state.theme, "SAPPHIRE");
+        assert_eq!(state.language, "en");
+
+        // User changes theme on Windows; Android-only keys must survive
+        state.theme = "AURORA".to_string();
+        let rebuilt = build_settings_payload(&state, &meta, meta.raw_sections.get("settings"));
+        assert_eq!(rebuilt["values"]["theme"], "AURORA");
+        assert_eq!(rebuilt["values"]["playerBufferMs"], 45000);
+        assert_eq!(rebuilt["values"]["androidTvOnlyFlag"], true);
+    }
+
+    #[test]
+    fn tombstones_merge_and_expire_after_60_days() {
+        let base_ts = 1_700_000_000_000u64;
+        let mut state = DesktopState::default();
+        let mut meta = SyncMeta::default();
+        state.favorites.push(FavoriteItem {
+            profile_id: "main".to_string(),
+            content_id: "tt100".to_string(),
+            title: "Old Movie".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            year: None,
+            rating: None,
+            updated_at: base_ts,
+        });
+
+        // Remote tombstone with newer timestamp removes local live item
+        let remote = json!({
+            "version": 1,
+            "items": [{
+                "profileId": "main",
+                "contentId": "tt100",
+                "deleted": true,
+                "updatedAt": base_ts + 5000
+            }]
+        });
+        merge_favorites_from_remote(&remote, &mut state, &mut meta, base_ts + 6000);
+        assert!(state.favorites.is_empty());
+        assert_eq!(meta.favorite_tombstones.len(), 1);
+
+        // After > 60 days, tombstone is pruned
+        let after_61_days = base_ts + 5000 + TOMBSTONE_TTL_MS + 1000;
+        prune_tombstones(&mut meta, after_61_days);
+        assert!(meta.favorite_tombstones.is_empty());
+    }
+
+    #[test]
+    fn settings_desktop_isolation_and_device_id_survives_sign_out() {
+        let dir = temp_dir("desktop_iso");
+        let mut meta = load_sync_meta(&dir);
+        let original_device_id = meta.device_id.clone();
+        assert!(!original_device_id.is_empty());
+        meta.revisions.insert("settings_desktop".to_string(), 4);
+        meta.sync_user_id = "user-1".to_string();
+        save_sync_meta(&dir, &meta).unwrap();
+
+        let _ = clear_sync_meta_for_sign_out(&dir);
+        let after = load_sync_meta(&dir);
+        assert_eq!(after.device_id, original_device_id);
+        assert!(after.revisions.is_empty());
+        assert!(after.sync_user_id.is_empty());
+
+        // Verify settings_desktop payload stays isolated from shared settings
+        let mut st = DesktopState::default();
+        st.ui_scale_percent = 85;
+        st.navigation_style = "SIDEBAR_COLLAPSED".to_string();
+        let payload = build_settings_desktop_payload(&st, None);
+        assert_eq!(payload["values"]["uiScalePercent"], 85);
+        assert_eq!(payload["values"]["navigationStyle"], "SIDEBAR_COLLAPSED");
+        assert!(payload["values"].get("theme").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn conflict_retry_pulls_merges_and_retries_once() {
+        let dir = temp_dir("conflict_retry");
+        let enc_key = [42u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        // Remote row at rev 2 has favorite tt_remote; client thinks rev is 1
+        let remote_payload = json!({
+            "version": 1,
+            "items": [{
+                "profileId": "main",
+                "contentId": "tt_remote",
+                "title": "From TV",
+                "mediaType": "movie",
+                "updatedAt": 1_750_000_000_500u64,
+                "deleted": false
+            }]
+        });
+        let remote_enc = encrypt_v1(&remote_payload.to_string(), &enc_key).unwrap();
+        let remote_row = json!([{
+            "section": "favorites",
+            "encrypted": true,
+            "payload": remote_enc,
+            "revision": 2
+        }]);
+
+        let patch_attempts = Arc::new(StdMutex::new(0usize));
+        let patch_attempts_srv = patch_attempts.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let resp_body = if first_line.starts_with("PATCH ") {
+                    let mut count = patch_attempts_srv.lock().unwrap();
+                    *count += 1;
+                    if *count == 1 {
+                        // First PATCH conflicts (empty array)
+                        "[]".to_string()
+                    } else {
+                        // Retry PATCH succeeds with rev 3
+                        serde_json::to_string(&json!([{"revision": 3}])).unwrap()
+                    }
+                } else {
+                    // GET returns remote rev 2
+                    serde_json::to_string(&remote_row).unwrap()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = Client::new();
+        let mut sess = session.clone();
+        let mut state = DesktopState::default();
+        state.favorites.push(FavoriteItem {
+            profile_id: "main".to_string(),
+            content_id: "tt_local".to_string(),
+            title: "From PC".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            year: None,
+            rating: None,
+            updated_at: 1_750_000_000_900u64,
+        });
+        let mut meta = load_sync_meta(&dir);
+        meta.revisions.insert("favorites".to_string(), 1);
+
+        let res = push_section_with_conflict_retry(
+            &format!("http://{addr}"),
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "favorites",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_001_000u64,
+        )
+        .await
+        .expect("conflict retry should succeed");
+
+        assert!(res.pushed);
+        assert!(res.remote_merged.is_some());
+        assert_eq!(*patch_attempts.lock().unwrap(), 2);
+        assert_eq!(meta.revisions.get("favorites").copied(), Some(3));
+        assert!(state.favorites.iter().any(|f| f.content_id == "tt_local"));
+        assert!(state.favorites.iter().any(|f| f.content_id == "tt_remote"));
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn b1_unresolved_addon_and_plugin_repo_round_trip_without_deletion() {
+        // Fake manifest server serving 2 valid addons; 3rd URL points to a closed port
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Bind and immediately drop a second listener to get a guaranteed-unreachable port
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.contains("/a1/manifest.json") {
+                    json!({
+                        "id": "test.addon.1",
+                        "name": "Addon One",
+                        "version": "1.0.0",
+                        "resources": ["catalog", "stream"],
+                        "types": ["movie"],
+                        "catalogs": []
+                    })
+                    .to_string()
+                } else {
+                    json!({
+                        "id": "test.addon.3",
+                        "name": "Addon Three",
+                        "version": "1.0.0",
+                        "resources": ["catalog", "stream"],
+                        "types": ["movie"],
+                        "catalogs": []
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let url1 = format!("http://{addr}/a1/manifest.json");
+        let url2_fail = format!("http://{dead_addr}/a2/manifest.json");
+        let url3 = format!("http://{addr}/a3/manifest.json");
+
+        let remote_addons = json!({
+            "version": 1,
+            "addons": [
+                { "manifestUrl": url1, "name": "Addon One", "enabled": true, "order": 0 },
+                { "manifestUrl": url2_fail, "name": "Offline Addon", "enabled": true, "order": 1 },
+                { "manifestUrl": url3, "name": "Addon Three", "enabled": false, "order": 2 }
+            ]
+        });
+
+        let client = Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
+        let mut state = DesktopState::default();
+        let mut meta = SyncMeta::default();
+        let now = 1_750_000_000_000u64;
+
+        let resolved = resolve_remote_section_io(&client, "addons", remote_addons, &state).await;
+        apply_resolved_section_to_state(resolved, &mut state, &mut meta, now);
+
+        assert_eq!(state.addons.len(), 3, "failed addon must not be dropped");
+        assert!(!state.addons[0].unresolved);
+        assert!(state.addons[1].unresolved, "failed addon must be marked unresolved");
+        assert_eq!(state.addons[1].name, "Offline Addon");
+        assert!(!state.addons[2].unresolved);
+        assert!(!state.addons[2].enabled);
+
+        // Rebuild payload: all 3 must round-trip in the exact same order
+        let rebuilt = build_addons_payload(&state, meta.raw_sections.get("addons"));
+        let arr = rebuilt["addons"].as_array().unwrap();
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[0]["manifestUrl"], url1);
+        assert_eq!(arr[0]["order"], 0);
+        assert_eq!(arr[1]["manifestUrl"], url2_fail);
+        assert_eq!(arr[1]["name"], "Offline Addon");
+        assert_eq!(arr[1]["order"], 1);
+        assert_eq!(arr[2]["manifestUrl"], url3);
+        assert_eq!(arr[2]["enabled"], false);
+        assert_eq!(arr[2]["order"], 2);
+
+        // Same check for an unreachable plugin repo
+        let dead_repo_url = format!("http://{dead_addr}/repo.json");
+        let remote_plugins = json!({
+            "version": 1,
+            "repositories": [{
+                "repoId": "repo-offline",
+                "manifestUrl": dead_repo_url,
+                "enabled": true,
+                "order": 0,
+                "acceptedAt": now,
+                "updatedAt": now,
+                "deleted": false,
+                "plugins": [{ "pluginId": "p1", "enabled": true, "order": 0 }]
+            }]
+        });
+        let resolved_plugins =
+            resolve_remote_section_io(&client, "plugins", remote_plugins, &state).await;
+        apply_resolved_section_to_state(resolved_plugins, &mut state, &mut meta, now);
+        assert_eq!(state.plugin_repos.len(), 1);
+        assert!(state.plugin_repos[0].unresolved);
+        let rebuilt_plugins =
+            build_plugins_payload(&state, &meta, meta.raw_sections.get("plugins"), now);
+        let repos = rebuilt_plugins["repositories"].as_array().unwrap();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0]["repoId"], "repo-offline");
+        assert_eq!(repos[0]["manifestUrl"], dead_repo_url);
+
+        server.abort();
+    }
+
+    #[test]
+    fn b2_conflict_merge_adds_remote_favorite_and_later_save_creates_no_tombstone() {
+        let dir = temp_dir("b2_no_false_tombstone");
+        let now = 1_750_000_000_000u64;
+        let mut state = DesktopState::default();
+        let mut meta = load_sync_meta(&dir);
+
+        // Conflict merge adds remote favorite tt_remote
+        let remote = json!({
+            "version": 1,
+            "items": [{
+                "profileId": "main",
+                "contentId": "tt_remote",
+                "title": "Remote Fav",
+                "mediaType": "movie",
+                "updatedAt": now,
+                "deleted": false
+            }]
+        });
+        merge_favorites_from_remote(&remote, &mut state, &mut meta, now);
+        save_sync_meta(&dir, &meta).unwrap();
+        assert_eq!(state.favorites.len(), 1);
+        assert_eq!(state.favorites[0].content_id, "tt_remote");
+
+        // Later save_desktop_state (without tt_remote) must NOT create a tombstone
+        let stale_state = DesktopState::default();
+        clear_tombstones_for_live_items(&dir, &stale_state);
+        let after_save = load_sync_meta(&dir);
+        assert!(
+            after_save.favorite_tombstones.is_empty(),
+            "stale save must never fabricate tombstones"
+        );
+
+        // Explicit UI deletion DOES create a tombstone
+        record_favorite_deletion(&dir, &stale_state, "main", "tt_remote", None);
+        let after_explicit = load_sync_meta(&dir);
+        assert_eq!(after_explicit.favorite_tombstones.len(), 1);
+        assert_eq!(after_explicit.favorite_tombstones[0].content_id, "tt_remote");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rapid_favorite_remove_and_readd_ends_live_in_both_call_orders() {
+        let now = now_ms();
+        let initial_ts = now.saturating_sub(10_000);
+        let deleted_at = now.saturating_sub(100);
+        let readd_ts = now;
+
+        let make_fav = |ts: u64| FavoriteItem {
+            profile_id: "main".to_string(),
+            content_id: "tt_rapid".to_string(),
+            title: "Rapid Toggle".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            year: None,
+            rating: None,
+            updated_at: ts,
+        };
+
+        // Order A: record_favorite_deletion runs BEFORE save_desktop_state(re-added)
+        let dir_a = temp_dir("rapid_fav_order_a");
+        let mut disk_a = DesktopState::default();
+        disk_a.favorites.push(make_fav(initial_ts));
+        record_favorite_deletion(&dir_a, &disk_a, "main", "tt_rapid", Some(deleted_at));
+        assert_eq!(load_sync_meta(&dir_a).favorite_tombstones.len(), 1);
+
+        let mut readded_a = DesktopState::default();
+        readded_a.favorites.push(make_fav(readd_ts));
+        clear_tombstones_for_live_items(&dir_a, &readded_a);
+        assert!(
+            load_sync_meta(&dir_a).favorite_tombstones.is_empty(),
+            "Order A: re-add must clear tombstone"
+        );
+        let payload_a = build_favorites_payload(&readded_a, &load_sync_meta(&dir_a), None, now);
+        let items_a = payload_a["items"].as_array().unwrap();
+        assert_eq!(items_a.len(), 1);
+        assert_eq!(items_a[0]["deleted"], false);
+        let _ = fs::remove_dir_all(&dir_a);
+
+        // Order B: save_desktop_state(re-added) runs BEFORE stale record_favorite_deletion
+        let dir_b = temp_dir("rapid_fav_order_b");
+        let mut readded_b = DesktopState::default();
+        readded_b.favorites.push(make_fav(readd_ts));
+        clear_tombstones_for_live_items(&dir_b, &readded_b);
+        record_favorite_deletion(&dir_b, &readded_b, "main", "tt_rapid", Some(deleted_at));
+        assert!(
+            load_sync_meta(&dir_b).favorite_tombstones.is_empty(),
+            "Order B: stale deletion must not tombstone newer live item"
+        );
+        let payload_b = build_favorites_payload(&readded_b, &load_sync_meta(&dir_b), None, now);
+        let items_b = payload_b["items"].as_array().unwrap();
+        assert_eq!(items_b.len(), 1);
+        assert_eq!(items_b[0]["deleted"], false);
+        let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[tokio::test]
+    async fn b3_local_save_during_slow_push_is_not_lost() {
+        let dir = temp_dir("b3_concurrent_save");
+        let enc_key = [99u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        let disk_state_path = dir.join("desktop_state.json");
+        let mut initial = DesktopState::default();
+        initial.favorites.push(FavoriteItem {
+            profile_id: "main".to_string(),
+            content_id: "tt_initial".to_string(),
+            title: "Initial".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: None,
+            backdrop_url: None,
+            year: None,
+            rating: None,
+            updated_at: 1_750_000_000_100u64,
+        });
+        fs::write(&disk_state_path, serde_json::to_string(&initial).unwrap()).unwrap();
+
+        // Pre-seed revisions for all sections except favorites so only favorites pushes
+        let mut meta = load_sync_meta(&dir);
+        let now = 1_750_000_000_200u64;
+        for &(sec, _) in ACTIVE_SECTIONS {
+            if sec != "favorites" {
+                meta.revisions.insert(sec.to_string(), 1);
+                if let Some(p) = build_section_payload(sec, &initial, &meta, now) {
+                    meta.hashes.insert(sec.to_string(), hash_json(&p));
+                }
+            } else {
+                meta.revisions.insert(sec.to_string(), 1);
+            }
+        }
+        save_sync_meta(&dir, &meta).unwrap();
+
+        // Slow fake server: holds PATCH open for 180ms so a concurrent local save runs mid-flight
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let _ = sock.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                let body = serde_json::to_string(&json!([{"revision": 2}])).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let state_lock = Arc::new(AsyncMutex::new(()));
+        let path_for_read = disk_state_path.clone();
+        let path_for_write = disk_state_path.clone();
+        let lock_for_save = state_lock.clone();
+        let path_for_save = disk_state_path.clone();
+
+        // Spawn concurrent local save 40ms after push starts (while PATCH is in flight)
+        let concurrent_save = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _guard = lock_for_save.lock().await;
+            let mut st: DesktopState =
+                serde_json::from_str(&fs::read_to_string(&path_for_save).unwrap()).unwrap();
+            st.progress.push(WatchProgressItem {
+                profile_id: "main".to_string(),
+                content_id: "tt_concurrent".to_string(),
+                title: "Saved During Push".to_string(),
+                media_type: "movie".to_string(),
+                poster_url: None,
+                backdrop_url: None,
+                position_ms: 42_000,
+                duration_ms: 100_000,
+                episode_id: None,
+                episode_label: None,
+                updated_at: 1_750_000_000_500u64,
+            });
+            fs::write(&path_for_save, serde_json::to_string(&st).unwrap()).unwrap();
+        });
+
+        let client = Client::new();
+        let outcome = push_pending_sections_locked(
+            &format!("http://{addr}"),
+            &client,
+            &dir,
+            &state_lock,
+            move || serde_json::from_str(&fs::read_to_string(&path_for_read).unwrap()).unwrap(),
+            move |st| {
+                fs::write(&path_for_write, serde_json::to_string(st).unwrap())
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .await
+        .expect("push should succeed");
+
+        concurrent_save.await.unwrap();
+
+        let final_disk: DesktopState =
+            serde_json::from_str(&fs::read_to_string(&disk_state_path).unwrap()).unwrap();
+        assert!(
+            final_disk.progress.iter().any(|p| p.content_id == "tt_concurrent"),
+            "concurrent local save during slow push must not be lost"
+        );
+        assert!(outcome.state.progress.iter().any(|p| p.content_id == "tt_concurrent"));
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b4_shared_settings_preserves_remote_system_language_when_only_theme_changes() {
+        let now = 1_750_000_000_000u64;
+        let mut state = DesktopState::default();
+        let mut meta = SyncMeta::default();
+
+        // Remote has language "SYSTEM" and theme "ONYX"
+        let remote_settings = json!({
+            "version": 1,
+            "values": {
+                "language": "SYSTEM",
+                "theme": "ONYX"
+            }
+        });
+        apply_resolved_section_to_state(
+            ResolvedRemoteSection::Generic {
+                section: "settings".to_string(),
+                raw: remote_settings,
+            },
+            &mut state,
+            &mut meta,
+            now,
+        );
+
+        // PC user changes ONLY theme to AURORA
+        state.theme = "AURORA".to_string();
+        let payload = build_settings_payload(&state, &meta, meta.raw_sections.get("settings"));
+        assert_eq!(payload["values"]["theme"], "AURORA");
+        assert_eq!(
+            payload["values"]["language"], "SYSTEM",
+            "unchanged language must preserve remote SYSTEM verbatim"
+        );
+
+        // Unrecognized theme value must never be written to remote settings
+        state.theme = "UNKNOWN_DESKTOP_THEME".to_string();
+        let payload2 = build_settings_payload(&state, &meta, meta.raw_sections.get("settings"));
+        assert_eq!(payload2["values"]["theme"], "ONYX");
+
+        // Explicit PC language change to Arabic maps to Android enum "ARABIC"
+        state.language = "ar".to_string();
+        let payload3 = build_settings_payload(&state, &meta, meta.raw_sections.get("settings"));
+        assert_eq!(payload3["values"]["language"], "ARABIC");
+    }
+}

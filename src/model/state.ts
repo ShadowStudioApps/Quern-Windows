@@ -38,6 +38,7 @@ export interface InstalledAddon {
   supportsStream: boolean;
   supportsSubtitles?: boolean;
   catalogs: CatalogDef[];
+  unresolved?: boolean;
 }
 
 export interface MediaItem {
@@ -221,6 +222,7 @@ export interface PluginRepository {
   acceptedAt: number | null;
   updatedAt: number;
   plugins: PluginItem[];
+  unresolved?: boolean;
 }
 
 export interface SourceMemoryEntry {
@@ -293,6 +295,8 @@ export interface PublicAccountState {
 export interface AccountSyncResult {
   account: PublicAccountState;
   state: DesktopState;
+  stateChanged?: boolean;
+  sectionErrors?: string[];
 }
 
 export interface DesktopRuntimeInfo {
