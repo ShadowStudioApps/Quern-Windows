@@ -9,6 +9,11 @@ import {
   pickBestPlayableStream,
 } from "../data/sourceStreamGuard";
 import {
+  DEBRID_SERVICE_LABELS,
+  debridCheckCached,
+  debridConnectedServices,
+  debridResolve,
+  DebridServiceType,
   getMediaDetail,
   getMediaStreams,
   openInExternalPlayer,
@@ -78,6 +83,10 @@ export function DetailView({
   const [loadingStreams, setLoadingStreams] = useState(true);
   const [loadingPlugins, setLoadingPlugins] = useState(false);
   const [externalMsg, setExternalMsg] = useState<string | null>(null);
+  const [debridMsg, setDebridMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [resolvingHash, setResolvingHash] = useState(false);
+  const [hasConnectedDebrid, setHasConnectedDebrid] = useState(false);
+  const [cachedByHash, setCachedByHash] = useState<Record<string, DebridServiceType>>({});
   const [tmdbEnrich, setTmdbEnrich] = useState<TmdbDetailEnrichment>({ logoUrl: null, cast: [] });
   const [logoImgFailed, setLogoImgFailed] = useState(false);
 
@@ -271,16 +280,85 @@ export function DetailView({
   }, [detail?.cast, tmdbEnrich.cast]);
   const expectedRuntimeMinutes = parseRuntimeMinutes(detail?.runtime);
 
+  // P1: Local-only check for stored Debrid services (zero network I/O on Details open)
+  useEffect(() => {
+    let active = true;
+    void debridConnectedServices().then((list) => {
+      if (active) setHasConnectedDebrid(list.length > 0);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Merge addon + plugin streams and apply v1.12.0 SourceStreamGuard
   const guardedStreams = useMemo(
     () => guardAndSortStreams([...addonStreams, ...pluginStreams], memoryEntry),
     [addonStreams, pluginStreams, memoryEntry]
   );
-  const playableStreams = useMemo(
-    () => guardedStreams.filter((s) => Boolean(s.url)),
-    [guardedStreams]
+
+  // Batch-check cached infoHashes once per stream list after render (never blocks first paint)
+  const hashKey = useMemo(() => {
+    if (!hasConnectedDebrid) return "";
+    const hashes = Array.from(
+      new Set(
+        guardedStreams
+          .map((s) => s.infoHash?.trim().toLowerCase())
+          .filter((h): h is string => Boolean(h))
+      )
+    );
+    return hashes.join(",");
+  }, [hasConnectedDebrid, guardedStreams]);
+
+  useEffect(() => {
+    if (!hashKey) {
+      setCachedByHash({});
+      return;
+    }
+    let active = true;
+    const hashes = hashKey.split(",");
+    void debridCheckCached(hashes).then((map) => {
+      if (active) setCachedByHash(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hashKey]);
+
+  const playableStreams = useMemo(() => {
+    const filtered = hasConnectedDebrid
+      ? guardedStreams.filter((s) => Boolean(s.url) || Boolean(s.infoHash))
+      : guardedStreams.filter((s) => Boolean(s.url));
+    if (!hasConnectedDebrid || Object.keys(cachedByHash).length === 0) {
+      return filtered;
+    }
+    const cached: StreamSource[] = [];
+    const uncached: StreamSource[] = [];
+    for (const s of filtered) {
+      const h = s.infoHash?.trim().toLowerCase();
+      if (h && cachedByHash[h]) {
+        cached.push(s);
+      } else {
+        uncached.push(s);
+      }
+    }
+    return [...cached, ...uncached];
+  }, [guardedStreams, hasConnectedDebrid, cachedByHash]);
+  // P2: Auto-Play / bestStream NEVER picks an uncached infoHash stream
+  // (only direct URL streams and cached hashes; uncached hashes require explicit user click)
+  const autoPickCandidates = useMemo(
+    () =>
+      playableStreams.filter(
+        (s) =>
+          Boolean(s.url) ||
+          Boolean(s.infoHash && cachedByHash[s.infoHash.trim().toLowerCase()])
+      ),
+    [playableStreams, cachedByHash]
   );
-  const bestStream = useMemo(() => pickBestPlayableStream(playableStreams), [playableStreams]);
+  const bestStream = useMemo(
+    () => pickBestPlayableStream(autoPickCandidates),
+    [autoPickCandidates]
+  );
 
   const activeStreamId = selectedEpisode?.id ?? item.id;
   const playTitle = selectedEpisode
@@ -297,11 +375,37 @@ export function DetailView({
     : 0;
   const canResumeHere = effectiveStartMs > 5000;
 
+  const resolveSourceIfNeeded = async (src: StreamSource): Promise<StreamSource | null> => {
+    if (src.url && (src.url.startsWith("https://") || src.url.startsWith("http://"))) {
+      return src;
+    }
+    if (!src.infoHash) return null;
+    setResolvingHash(true);
+    setDebridMsg({ ok: true, text: strings.debridResolvingStream });
+    const pref = cachedByHash[src.infoHash.trim().toLowerCase()] ?? null;
+    try {
+      const resolvedUrl = await debridResolve(src.infoHash, src.fileIdx ?? null, pref);
+      if (!resolvedUrl || !(resolvedUrl.startsWith("https://") || resolvedUrl.startsWith("http://"))) {
+        setDebridMsg({ ok: false, text: strings.debridResolveFailed });
+        return null;
+      }
+      setDebridMsg(null);
+      return { ...src, url: resolvedUrl };
+    } catch {
+      // P3: Catch invoke errors and never leave "resolving" stuck
+      setDebridMsg({ ok: false, text: strings.debridResolveFailed });
+      return null;
+    } finally {
+      setResolvingHash(false);
+    }
+  };
+
   const launchExternal = async (src: StreamSource) => {
-    if (!src.url) return;
+    const ready = await resolveSourceIfNeeded(src);
+    if (!ready?.url) return;
     try {
       const startSec = canResumeHere ? Math.floor(effectiveStartMs / 1000) : 0;
-      const appName = await openInExternalPlayer(src.url, playTitle, startSec);
+      const appName = await openInExternalPlayer(ready.url, playTitle, startSec);
       setExternalMsg(`Launched in ${appName}`);
       setTimeout(() => setExternalMsg(null), 3500);
     } catch (e) {
@@ -314,17 +418,21 @@ export function DetailView({
       void launchExternal(src);
       return;
     }
-    onPlaySource({
-      source: src,
-      allSources: playableStreams,
-      streamId: activeStreamId,
-      title: playTitle,
-      expectedRuntimeMinutes,
-      episodeId: selectedEpisode?.id,
-      episodeLabel: selectedEpisode ? `S${selectedEpisode.season}E${selectedEpisode.episode}` : undefined,
-      nextEpisode,
-      startPositionMs: effectiveStartMs,
-    });
+    void (async () => {
+      const ready = await resolveSourceIfNeeded(src);
+      if (!ready?.url) return;
+      onPlaySource({
+        source: ready,
+        allSources: playableStreams.filter((s) => Boolean(s.url)),
+        streamId: activeStreamId,
+        title: playTitle,
+        expectedRuntimeMinutes,
+        episodeId: selectedEpisode?.id,
+        episodeLabel: selectedEpisode ? `S${selectedEpisode.season}E${selectedEpisode.episode}` : undefined,
+        nextEpisode,
+        startPositionMs: effectiveStartMs,
+      });
+    })();
   };
 
   return (
@@ -636,6 +744,11 @@ export function DetailView({
             {loadingPlugins && (
               <span style={{ fontSize: 12, color: "var(--q-text-muted)" }}>Plugins…</span>
             )}
+            {debridMsg && (
+              <span style={{ fontSize: 12.5, color: debridMsg.ok ? "#93c5fd" : "#fca5a5" }}>
+                {debridMsg.text}
+              </span>
+            )}
             {externalMsg && <span style={{ fontSize: 12.5, color: "#86efac" }}>{externalMsg}</span>}
           </div>
         </div>
@@ -667,6 +780,21 @@ export function DetailView({
                 <div style={{ flex: 1, minWidth: 240, display: "flex", flexDirection: "column", gap: 4 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span style={{ fontSize: 14, fontWeight: 700, color: "#fff" }}>{src.title}</span>
+                    {src.infoHash && cachedByHash[src.infoHash.trim().toLowerCase()] && (
+                      <span
+                        style={{
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          background: "rgba(34,197,94,0.20)",
+                          color: "#86efac",
+                          border: "1px solid rgba(34,197,94,0.42)",
+                        }}
+                      >
+                        ⚡ {DEBRID_SERVICE_LABELS[cachedByHash[src.infoHash.trim().toLowerCase()]]}
+                      </span>
+                    )}
                     {src.origin === "plugin" && (
                       <span className="q-badge-plugin">{strings.pluginBadge}</span>
                     )}
@@ -708,11 +836,11 @@ export function DetailView({
                 </div>
 
                 <div style={{ display: "flex", gap: 8 }}>
-                  <button className="q-btn primary" onClick={() => triggerPlay(src)}>
+                  <button className="q-btn primary" disabled={resolvingHash} onClick={() => triggerPlay(src)}>
                     <Play size={14} fill="currentColor" />
                     <span>{strings.playBtn}</span>
                   </button>
-                  <button className="q-btn" onClick={() => void launchExternal(src)}>
+                  <button className="q-btn" disabled={resolvingHash} onClick={() => void launchExternal(src)}>
                     <ExternalLink size={14} />
                     <span>{externalPlayerLabel ?? strings.openExternalBtn}</span>
                   </button>

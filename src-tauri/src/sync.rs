@@ -4,6 +4,7 @@ use crate::account::{
 };
 use crate::addons::{fetch_manifest_with_client, InstalledAddon};
 use crate::crypto::{b64url_decode, decrypt_v1, encrypt_v1};
+use crate::debrid::{self, DebridServiceType};
 use crate::pin;
 use crate::plugins::{fetch_and_validate_repo_manifest, PluginItem, PluginRepository};
 use crate::tmdb;
@@ -86,6 +87,9 @@ pub struct SyncMeta {
     /// On a `secrets` pull, dirty profile IDs keep their local PIN while non-dirty profiles take remote.
     #[serde(default)]
     pub dirty_pin_profiles: HashMap<String, u64>,
+    /// Step 7: Per-service dirty Debrid key changes (`TORBOX` / `REAL_DEBRID` / `ALL_DEBRID` / `PREMIUMIZE` -> changedAtMs).
+    #[serde(default)]
+    pub dirty_debrid_services: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -165,6 +169,18 @@ pub fn mark_profile_pin_dirty(config_dir: &PathBuf, profile_id: &str) {
     meta.dirty_pin_profiles
         .insert(profile_id.to_string(), now_ms());
     let _ = save_sync_meta(config_dir, &meta);
+}
+
+pub fn mark_debrid_service_dirty(config_dir: &PathBuf, service: DebridServiceType) {
+    let mut meta = load_sync_meta(config_dir);
+    meta.dirty_debrid_services
+        .insert(service.wire_name().to_string(), now_ms());
+    let _ = save_sync_meta(config_dir, &meta);
+}
+
+pub fn is_secrets_sync_ready(config_dir: &PathBuf) -> bool {
+    let meta = load_sync_meta(config_dir);
+    meta.secrets_pulled && meta.revisions.get("secrets").copied().unwrap_or(0) > 0
 }
 
 pub fn record_favorite_deletion(
@@ -714,7 +730,55 @@ pub fn extract_synced_tmdb_from_secrets(raw: &Value) -> Option<(String, String)>
     Some((api_key, language))
 }
 
-pub fn build_secrets_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+/// Applies `secrets.debrid` (whole map; blank or missing = removed) into DPAPI storage,
+/// skipping any service currently marked dirty locally.
+pub fn apply_remote_debrid_from_secrets(
+    config_dir: &PathBuf,
+    raw: &Value,
+    dirty_debrid: &HashMap<String, u64>,
+) {
+    let mut keys = debrid::load_all_keys(config_dir);
+    let remote_map = raw["debrid"].as_object();
+    let mut changed = false;
+    for svc in DebridServiceType::ALL {
+        let wire = svc.wire_name();
+        if dirty_debrid.contains_key(wire) {
+            continue;
+        }
+        let remote_val = remote_map
+            .and_then(|m| m.get(wire))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match remote_val {
+            Some(k) => {
+                if keys.get(&svc).map(|s| s.as_str()) != Some(k) {
+                    keys.insert(svc, k.to_string());
+                    changed = true;
+                }
+            }
+            None => {
+                if keys.remove(&svc).is_some() {
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        let _ = debrid::save_all_keys(config_dir, &keys);
+    }
+}
+
+/// B1: Builds the `secrets` payload by cloning every existing remote field byte-for-byte
+/// (servers, tmdb, trakt, unknown keys, AND remote `debrid`), then rewriting `profilePins`
+/// and overlaying ONLY services in `dirty_debrid_services` from local storage.
+/// Non-dirty Debrid services keep their remote value byte-for-byte.
+pub fn build_secrets_payload(
+    state: &DesktopState,
+    prev_raw: Option<&Value>,
+    debrid_keys: &HashMap<DebridServiceType, String>,
+    dirty_debrid_services: &HashMap<String, u64>,
+) -> Value {
     let mut root = base_object(prev_raw);
     if !root.contains_key("formatVersion") {
         root.insert("formatVersion".into(), json!(1));
@@ -738,20 +802,47 @@ pub fn build_secrets_payload(state: &DesktopState, prev_raw: Option<&Value>) -> 
         pins_obj.insert(pid.to_string(), Value::String(hash.to_string()));
     }
     root.insert("profilePins".into(), Value::Object(pins_obj));
+
+    if !dirty_debrid_services.is_empty() {
+        let mut debrid_obj = prev_raw
+            .and_then(|v| v.get("debrid"))
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        for svc in DebridServiceType::ALL {
+            let wire = svc.wire_name();
+            if !dirty_debrid_services.contains_key(wire) {
+                continue;
+            }
+            if let Some(k) = debrid_keys.get(&svc).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                debrid_obj.insert(wire.to_string(), Value::String(k.to_string()));
+            } else {
+                debrid_obj.remove(wire);
+            }
+        }
+        root.insert("debrid".into(), Value::Object(debrid_obj));
+    }
+
     Value::Object(root)
 }
 
-pub fn build_section_payload(
+pub fn build_section_payload_with_debrid(
     section: &str,
     state: &DesktopState,
     meta: &SyncMeta,
+    debrid_keys: &HashMap<DebridServiceType, String>,
     now: u64,
 ) -> Option<Value> {
     let prev = meta.raw_sections.get(section);
     match section {
         "addons" => Some(build_addons_payload(state, prev)),
         "profiles" => Some(build_profiles_payload(state, prev)),
-        "secrets" => Some(build_secrets_payload(state, prev)),
+        "secrets" => Some(build_secrets_payload(
+            state,
+            prev,
+            debrid_keys,
+            &meta.dirty_debrid_services,
+        )),
         "favorites" => Some(build_favorites_payload(state, meta, prev, now)),
         "progress" => Some(build_progress_payload(state, meta, prev, now)),
         "collections" => Some(build_collections_payload(state, prev)),
@@ -760,6 +851,15 @@ pub fn build_section_payload(
         "settings_desktop" => Some(build_settings_desktop_payload(state, prev)),
         _ => None,
     }
+}
+
+pub fn build_section_payload(
+    section: &str,
+    state: &DesktopState,
+    meta: &SyncMeta,
+    now: u64,
+) -> Option<Value> {
+    build_section_payload_with_debrid(section, state, meta, &HashMap::new(), now)
 }
 
 // =========================================================================
@@ -1570,11 +1670,14 @@ pub async fn push_section_with_conflict_retry(
     meta: &mut SyncMeta,
     now: u64,
 ) -> Result<PushSectionResult, String> {
-    // P2 & P4: Never create a `secrets` row and never push unless an existing remote
-    // `secrets` row was pulled successfully AND at least one profile PIN is dirty locally.
+    // P2, P4 & Step 7: Never create a `secrets` row and never push unless an existing remote
+    // `secrets` row was pulled successfully AND at least one profile PIN or Debrid key is dirty locally.
     if section == "secrets" {
         let rev = meta.revisions.get("secrets").copied().unwrap_or(0);
-        if !meta.secrets_pulled || rev <= 0 || meta.dirty_pin_profiles.is_empty() {
+        if !meta.secrets_pulled
+            || rev <= 0
+            || (meta.dirty_pin_profiles.is_empty() && meta.dirty_debrid_services.is_empty())
+        {
             return Ok(PushSectionResult {
                 pushed: false,
                 remote_merged: None,
@@ -1586,7 +1689,19 @@ pub async fn push_section_with_conflict_retry(
     } else {
         HashMap::new()
     };
-    let Some(local_payload) = build_section_payload(section, state, meta, now) else {
+    let pushed_dirty_debrid: HashMap<String, u64> = if section == "secrets" {
+        meta.dirty_debrid_services.clone()
+    } else {
+        HashMap::new()
+    };
+    let debrid_keys = if section == "secrets" {
+        debrid::load_all_keys(config_dir)
+    } else {
+        HashMap::new()
+    };
+    let Some(local_payload) =
+        build_section_payload_with_debrid(section, state, meta, &debrid_keys, now)
+    else {
         return Ok(PushSectionResult {
             pushed: false,
             remote_merged: None,
@@ -1594,12 +1709,16 @@ pub async fn push_section_with_conflict_retry(
     };
     let h = hash_json(&local_payload);
     if meta.hashes.get(section).map(|s| s.as_str()) == Some(h.as_str()) {
-        // Step 5 leftover: when `secrets` payload hash already matches the server hash
-        // (e.g. set then remove PIN before any sync), clear the included dirty profile IDs.
+        // When `secrets` payload hash already matches the server hash, clear the included dirty maps.
         if section == "secrets" {
             for (pid, pushed_ts) in &pushed_dirty_pins {
                 if meta.dirty_pin_profiles.get(pid).copied().unwrap_or(0) <= *pushed_ts {
                     meta.dirty_pin_profiles.remove(pid);
+                }
+            }
+            for (svc, pushed_ts) in &pushed_dirty_debrid {
+                if meta.dirty_debrid_services.get(svc).copied().unwrap_or(0) <= *pushed_ts {
+                    meta.dirty_debrid_services.remove(svc);
                 }
             }
         }
@@ -1637,6 +1756,11 @@ pub async fn push_section_with_conflict_retry(
                         meta.dirty_pin_profiles.remove(pid);
                     }
                 }
+                for (svc, pushed_ts) in &pushed_dirty_debrid {
+                    if meta.dirty_debrid_services.get(svc).copied().unwrap_or(0) <= *pushed_ts {
+                        meta.dirty_debrid_services.remove(svc);
+                    }
+                }
             }
             return Ok(PushSectionResult {
                 pushed: true,
@@ -1663,7 +1787,14 @@ pub async fn push_section_with_conflict_retry(
                 meta.revisions.insert(section.to_string(), 0);
             }
 
-            let Some(merged_payload) = build_section_payload(section, state, meta, now) else {
+            let refreshed_debrid = if section == "secrets" {
+                debrid::load_all_keys(config_dir)
+            } else {
+                HashMap::new()
+            };
+            let Some(merged_payload) =
+                build_section_payload_with_debrid(section, state, meta, &refreshed_debrid, now)
+            else {
                 return Ok(PushSectionResult {
                     pushed: false,
                     remote_merged: merged_for_caller,
@@ -1696,6 +1827,11 @@ pub async fn push_section_with_conflict_retry(
                         for (pid, pushed_ts) in &pushed_dirty_pins {
                             if meta.dirty_pin_profiles.get(pid).copied().unwrap_or(0) <= *pushed_ts {
                                 meta.dirty_pin_profiles.remove(pid);
+                            }
+                        }
+                        for (svc, pushed_ts) in &pushed_dirty_debrid {
+                            if meta.dirty_debrid_services.get(svc).copied().unwrap_or(0) <= *pushed_ts {
+                                meta.dirty_debrid_services.remove(svc);
                             }
                         }
                     }
@@ -1768,6 +1904,7 @@ pub async fn sync_all_two_way_locked(
         let now = now_ms();
         prune_tombstones(&mut meta, now);
         if meta.sync_user_id != session.user_id {
+            let switching_from_other_user = !meta.sync_user_id.is_empty();
             meta.sync_user_id = session.user_id.clone();
             meta.revisions.clear();
             meta.hashes.clear();
@@ -1779,12 +1916,18 @@ pub async fn sync_all_two_way_locked(
             meta.last_synced_language = None;
             meta.secrets_pulled = false;
             meta.dirty_pin_profiles.clear();
+            // B3: Keep pre-sign-in dirty Debrid keys on first link (empty sync_user_id);
+            // only clear if switching from a different user account.
+            if switching_from_other_user {
+                meta.dirty_debrid_services.clear();
+            }
         }
         let snapshot = read_disk();
         (session, enc_key, snapshot, meta, now)
     };
 
     let started_dirty_pins = meta.dirty_pin_profiles.clone();
+    let started_dirty_debrid = meta.dirty_debrid_services.clone();
     // Network I/O outside lock
     let section_keys: Vec<&str> = ACTIVE_SECTIONS.iter().map(|(k, _)| *k).collect();
     let mut rows =
@@ -1820,7 +1963,14 @@ pub async fn sync_all_two_way_locked(
                 apply_resolved_section_to_state(resolved.clone(), &mut working_state, &mut meta, now);
                 remote_merges_for_commit.push(resolved);
                 meta.revisions.insert(sec.to_string(), rev);
-                if let Some(rebuilt) = build_section_payload(sec, &working_state, &meta, now) {
+                let cur_debrid = if sec == "secrets" {
+                    debrid::load_all_keys(config_dir)
+                } else {
+                    HashMap::new()
+                };
+                if let Some(rebuilt) =
+                    build_section_payload_with_debrid(sec, &working_state, &meta, &cur_debrid, now)
+                {
                     meta.hashes.insert(sec.to_string(), hash_json(&rebuilt));
                 }
             }
@@ -1872,20 +2022,33 @@ pub async fn sync_all_two_way_locked(
     let _guard = state_lock.lock().await;
     let mut latest = read_disk();
     let disk_meta = load_sync_meta(config_dir);
+    let latest_raw_secrets = meta.raw_sections.get("secrets").cloned();
     let state_changed = !remote_merges_for_commit.is_empty();
     for resolved in remote_merges_for_commit {
         apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
     }
-    if let Some(raw_sec) = meta.raw_sections.get("secrets") {
-        if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
-            tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
-        }
+    if let Some(raw_sec) = latest_raw_secrets {
+        meta.raw_sections.insert("secrets".to_string(), raw_sec);
     }
     merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
     for (pid, disk_ts) in &disk_meta.dirty_pin_profiles {
         if *disk_ts > started_dirty_pins.get(pid).copied().unwrap_or(0) {
             meta.dirty_pin_profiles.insert(pid.clone(), *disk_ts);
         }
+    }
+    for (svc, disk_ts) in &disk_meta.dirty_debrid_services {
+        if *disk_ts > started_dirty_debrid.get(svc).copied().unwrap_or(0) {
+            meta.dirty_debrid_services.insert(svc.clone(), *disk_ts);
+        }
+    }
+    // B1 & B2: Under STATE_LOCK with the merged dirty map, always mirror `secrets` (TMDB + Debrid)
+    // from `meta.raw_sections["secrets"]` so upgraded PCs populate local keys even if rev didn't change,
+    // and any key saved concurrently during sync is never overwritten.
+    if let Some(raw_sec) = meta.raw_sections.get("secrets") {
+        if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
+            tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
+        }
+        apply_remote_debrid_from_secrets(config_dir, raw_sec, &meta.dirty_debrid_services);
     }
     latest.last_sync_at = now;
     save_sync_meta(config_dir, &meta)?;
@@ -1920,6 +2083,7 @@ pub async fn push_pending_sections_locked(
     };
 
     let started_dirty_pins = meta.dirty_pin_profiles.clone();
+    let started_dirty_debrid = meta.dirty_debrid_services.clone();
     let mut pushed_any = false;
     let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
     let mut section_errors: Vec<String> = Vec::new();
@@ -1957,20 +2121,32 @@ pub async fn push_pending_sections_locked(
     let _guard = state_lock.lock().await;
     let mut latest = read_disk();
     let disk_meta = load_sync_meta(config_dir);
+    let latest_raw_secrets = meta.raw_sections.get("secrets").cloned();
     let state_changed = !remote_merges_for_commit.is_empty();
     for resolved in remote_merges_for_commit {
         apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
     }
-    if let Some(raw_sec) = meta.raw_sections.get("secrets") {
-        if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
-            tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
-        }
+    if let Some(raw_sec) = latest_raw_secrets {
+        meta.raw_sections.insert("secrets".to_string(), raw_sec);
     }
     merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
     for (pid, disk_ts) in &disk_meta.dirty_pin_profiles {
         if *disk_ts > started_dirty_pins.get(pid).copied().unwrap_or(0) {
             meta.dirty_pin_profiles.insert(pid.clone(), *disk_ts);
         }
+    }
+    for (svc, disk_ts) in &disk_meta.dirty_debrid_services {
+        if *disk_ts > started_dirty_debrid.get(svc).copied().unwrap_or(0) {
+            meta.dirty_debrid_services.insert(svc.clone(), *disk_ts);
+        }
+    }
+    // B2: Apply synced TMDB + Debrid under STATE_LOCK using the merged dirty map
+    // so a key saved concurrently during push/conflict retry is never overwritten.
+    if let Some(raw_sec) = meta.raw_sections.get("secrets") {
+        if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
+            tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
+        }
+        apply_remote_debrid_from_secrets(config_dir, raw_sec, &meta.dirty_debrid_services);
     }
     if pushed_any || state_changed {
         latest.last_sync_at = now;
@@ -2109,6 +2285,7 @@ pub async fn sign_out_with_flush(
     let _guard = state_lock.lock().await;
     clear_session(config_dir);
     tmdb::clear_synced_tmdb_config(config_dir);
+    debrid::clear_all_keys(config_dir);
     let _ = clear_sync_meta_for_sign_out(config_dir);
     Ok(())
 }
@@ -2138,6 +2315,7 @@ pub async fn delete_account_remote(
     let _guard = state_lock.lock().await;
     clear_session(config_dir);
     tmdb::clear_synced_tmdb_config(config_dir);
+    debrid::clear_all_keys(config_dir);
     let _ = clear_sync_meta_for_sign_out(config_dir);
     Ok(())
 }
@@ -2923,18 +3101,22 @@ mod sync_tests {
         assert!(meta.secrets_pulled);
         assert_eq!(state.profiles[0].pin_code.as_deref(), Some(old_hash.as_str()));
 
-        // Change PIN locally and rebuild `secrets` payload
+        // Change PIN locally and rebuild `secrets` payload (no dirty debrid -> remote debrid preserved!)
         state.profiles[0].pin_code = Some(new_hash.clone());
-        let rebuilt = build_secrets_payload(&state, meta.raw_sections.get("secrets"));
+        let rebuilt = build_secrets_payload(
+            &state,
+            meta.raw_sections.get("secrets"),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
 
-        // Every non-PIN field must match remote byte-for-byte
+        // Every non-PIN field (including remote `debrid`) must match remote byte-for-byte
         assert_eq!(rebuilt["debrid"], remote_secrets["debrid"]);
         assert_eq!(rebuilt["servers"], remote_secrets["servers"]);
         assert_eq!(rebuilt["tmdb"], remote_secrets["tmdb"]);
         assert_eq!(rebuilt["trakt"], remote_secrets["trakt"]);
         assert_eq!(rebuilt["futureUnknownSection"], remote_secrets["futureUnknownSection"]);
         assert_eq!(rebuilt["formatVersion"], remote_secrets["formatVersion"]);
-        // Only profilePins changed
         assert_eq!(rebuilt["profilePins"]["main"], new_hash);
     }
 
@@ -3144,7 +3326,12 @@ mod sync_tests {
         assert_eq!(state.profiles[2].pin_code, None);
 
         // Rebuilt payload preserves fresh remote trakt token, pushes local "main" + remote "guest", omits "removed"
-        let rebuilt = build_secrets_payload(&state, meta.raw_sections.get("secrets"));
+        let rebuilt = build_secrets_payload(
+            &state,
+            meta.raw_sections.get("secrets"),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
         assert_eq!(rebuilt["trakt"]["accessToken"], "fresh_trakt_token");
         assert_eq!(rebuilt["profilePins"]["main"], local_main_hash);
         assert_eq!(rebuilt["profilePins"]["guest"], remote_guest_hash);
@@ -3263,7 +3450,8 @@ mod sync_tests {
         meta.revisions.insert("secrets".to_string(), 2);
         meta.raw_sections
             .insert("secrets".to_string(), initial_secrets.clone());
-        let base_payload = build_secrets_payload(&state, Some(&initial_secrets));
+        let base_payload =
+            build_secrets_payload(&state, Some(&initial_secrets), &HashMap::new(), &HashMap::new());
         meta.hashes
             .insert("secrets".to_string(), hash_json(&base_payload));
 
@@ -3328,8 +3516,324 @@ mod sync_tests {
 
         // Rebuilding secrets payload never modifies tmdb or trakt fields
         let state = DesktopState::default();
-        let rebuilt = build_secrets_payload(&state, Some(&remote_secrets));
+        let rebuilt =
+            build_secrets_payload(&state, Some(&remote_secrets), &HashMap::new(), &HashMap::new());
         assert_eq!(rebuilt["tmdb"], remote_secrets["tmdb"]);
         assert_eq!(rebuilt["trakt"], remote_secrets["trakt"]);
+    }
+
+    #[test]
+    fn debrid_secrets_pull_applies_blank_as_removed_and_skips_dirty_services() {
+        let dir = temp_dir("debrid_pull_dirty");
+        let mut initial = HashMap::new();
+        initial.insert(DebridServiceType::TorBox, "local_tb_new".to_string());
+        initial.insert(DebridServiceType::RealDebrid, "local_rd_old".to_string());
+        initial.insert(DebridServiceType::AllDebrid, "local_ad_old".to_string());
+        debrid::save_all_keys(&dir, &initial).unwrap();
+
+        // Mark TORBOX dirty locally; REAL_DEBRID and ALL_DEBRID and PREMIUMIZE are not dirty
+        let mut dirty = HashMap::new();
+        dirty.insert("TORBOX".to_string(), 1_750_000_000_000u64);
+
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "debrid": {
+                "TORBOX": "remote_tb_stale",
+                "REAL_DEBRID": "",
+                "PREMIUMIZE": "remote_pm_key"
+            }
+        });
+
+        apply_remote_debrid_from_secrets(&dir, &remote_secrets, &dirty);
+        let after = debrid::load_all_keys(&dir);
+        // Dirty TORBOX keeps local value
+        assert_eq!(after.get(&DebridServiceType::TorBox).map(String::as_str), Some("local_tb_new"));
+        // Blank REAL_DEBRID -> removed
+        assert!(!after.contains_key(&DebridServiceType::RealDebrid));
+        // Missing ALL_DEBRID -> removed
+        assert!(!after.contains_key(&DebridServiceType::AllDebrid));
+        // Non-dirty PREMIUMIZE -> applied from remote
+        assert_eq!(after.get(&DebridServiceType::Premiumize).map(String::as_str), Some("remote_pm_key"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn debrid_secrets_push_blocked_without_pull_or_rev_zero_and_dirty_cleared_by_matching_ts() {
+        let dir = temp_dir("debrid_push_gate");
+        let enc_key = [61u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        let mut keys = HashMap::new();
+        keys.insert(DebridServiceType::TorBox, "tb_dummy_key".to_string());
+        debrid::save_all_keys(&dir, &keys).unwrap();
+
+        let mut state = DesktopState::default();
+        let mut meta = load_sync_meta(&dir);
+        meta.dirty_debrid_services.insert("TORBOX".to_string(), 1_750_000_000_100);
+        // Case 1: secrets_pulled = false, rev = 0 -> blocked
+        let client = Client::new();
+        let mut sess = session.clone();
+        let r1 = push_section_with_conflict_retry(
+            "http://127.0.0.1:1",
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_000_200,
+        )
+        .await
+        .expect("blocked cleanly");
+        assert!(!r1.pushed);
+        assert!(meta.dirty_debrid_services.contains_key("TORBOX"));
+
+        // Case 2: secrets_pulled = true, rev = 0 -> still blocked (never create row)
+        meta.secrets_pulled = true;
+        meta.revisions.insert("secrets".to_string(), 0);
+        let r2 = push_section_with_conflict_retry(
+            "http://127.0.0.1:1",
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_000_300,
+        )
+        .await
+        .expect("blocked cleanly on rev 0");
+        assert!(!r2.pushed);
+        assert!(meta.dirty_debrid_services.contains_key("TORBOX"));
+
+        // Case 3: rev = 2 and payload hash already equals last synced hash -> dirty cleared without network
+        meta.revisions.insert("secrets".to_string(), 2);
+        let existing_payload =
+            build_secrets_payload(&state, None, &keys, &meta.dirty_debrid_services);
+        meta.hashes.insert("secrets".to_string(), hash_json(&existing_payload));
+        let r3 = push_section_with_conflict_retry(
+            "http://127.0.0.1:1",
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_000_400,
+        )
+        .await
+        .expect("noop hash match");
+        assert!(!r3.pushed);
+        assert!(meta.dirty_debrid_services.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn b1_upgrade_pin_push_with_empty_local_debrid_keeps_remote_debrid_exact() {
+        // Upgraded PC: raw_sections["secrets"] has remote {TORBOX, PREMIUMIZE},
+        // local debrid_keys.dpapi is empty, user changes only a profile PIN.
+        let salt = [0x91u8; 16];
+        let pin_hash = pin::hash_pin_with_salt("2468", &salt, pin::ITERATIONS).unwrap();
+        let mut state = DesktopState::default();
+        state.profiles[0].pin_code = Some(pin_hash.clone());
+
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "debrid": {
+                "TORBOX": "remote_tb_key",
+                "PREMIUMIZE": "remote_pm_key"
+            },
+            "profilePins": {}
+        });
+
+        let rebuilt = build_secrets_payload(
+            &state,
+            Some(&remote_secrets),
+            &HashMap::new(), // empty local debrid_keys.dpapi
+            &HashMap::new(), // no dirty debrid services
+        );
+        assert_eq!(rebuilt["debrid"], remote_secrets["debrid"]);
+        assert_eq!(rebuilt["profilePins"]["main"], pin_hash);
+    }
+
+    #[test]
+    fn b1_dirty_removed_torbox_drops_only_torbox_and_keeps_others() {
+        let state = DesktopState::default();
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "debrid": {
+                "TORBOX": "remote_tb_key",
+                "PREMIUMIZE": "remote_pm_key",
+                "REAL_DEBRID": "remote_rd_key"
+            },
+            "profilePins": {}
+        });
+
+        let mut dirty_debrid = HashMap::new();
+        dirty_debrid.insert("TORBOX".to_string(), 1_750_000_000_000u64);
+
+        // Local storage has no TORBOX (user removed it); PREMIUMIZE & REAL_DEBRID are not dirty
+        let rebuilt = build_secrets_payload(
+            &state,
+            Some(&remote_secrets),
+            &HashMap::new(),
+            &dirty_debrid,
+        );
+        assert!(rebuilt["debrid"].get("TORBOX").is_none());
+        assert_eq!(rebuilt["debrid"]["PREMIUMIZE"], "remote_pm_key");
+        assert_eq!(rebuilt["debrid"]["REAL_DEBRID"], "remote_rd_key");
+    }
+
+    #[tokio::test]
+    async fn b2_concurrent_debrid_save_during_push_conflict_is_kept_and_non_dirty_remote_is_mirrored() {
+        let dir = temp_dir("b2_push_conflict_debrid");
+        let enc_key = [73u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        let disk_state_path = dir.join("desktop_state.json");
+        let initial = DesktopState::default();
+        fs::write(&disk_state_path, serde_json::to_string(&initial).unwrap()).unwrap();
+
+        // Start with TORBOX dirty locally; REAL_DEBRID is NOT dirty yet
+        let mut init_keys = HashMap::new();
+        init_keys.insert(DebridServiceType::TorBox, "local_tb_key".to_string());
+        debrid::save_all_keys(&dir, &init_keys).unwrap();
+
+        let mut meta = load_sync_meta(&dir);
+        meta.sync_user_id = session.user_id.clone();
+        meta.secrets_pulled = true;
+        let now = now_ms();
+        for &(sec, _) in ACTIVE_SECTIONS {
+            meta.revisions.insert(sec.to_string(), 1);
+            if sec != "secrets" {
+                if let Some(p) = build_section_payload(sec, &initial, &meta, now) {
+                    meta.hashes.insert(sec.to_string(), hash_json(&p));
+                }
+            }
+        }
+        meta.dirty_debrid_services.insert("TORBOX".to_string(), now);
+        save_sync_meta(&dir, &meta).unwrap();
+
+        // Remote conflicting `secrets` row (rev 2) has:
+        // - REAL_DEBRID: "remote_rd_stale" (concurrent task will save "local_rd_concurrent" + mark dirty!)
+        // - PREMIUMIZE: "remote_pm_key" (non-dirty -> must be mirrored locally after commit!)
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "debrid": {
+                "REAL_DEBRID": "remote_rd_stale",
+                "PREMIUMIZE": "remote_pm_key"
+            },
+            "profilePins": {}
+        });
+        let remote_enc = encrypt_v1(&remote_secrets.to_string(), &enc_key).unwrap();
+        let remote_row = json!([{
+            "section": "secrets",
+            "encrypted": true,
+            "payload": remote_enc,
+            "revision": 2
+        }]);
+
+        let patch_attempts = Arc::new(StdMutex::new(0usize));
+        let pa_srv = patch_attempts.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let resp_body = if first_line.starts_with("PATCH ") {
+                    let attempt = {
+                        let mut c = pa_srv.lock().unwrap();
+                        *c += 1;
+                        *c
+                    };
+                    if attempt == 1 {
+                        // First PATCH conflicts (empty array)
+                        "[]".to_string()
+                    } else {
+                        // Hold retry PATCH slightly so concurrent save lands before commit phase
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        serde_json::to_string(&json!([{"revision": 3}])).unwrap()
+                    }
+                } else {
+                    // GET returns conflicting remote row rev 2
+                    serde_json::to_string(&remote_row).unwrap()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let state_lock = Arc::new(AsyncMutex::new(()));
+        let lock_concurrent = state_lock.clone();
+        let dir_concurrent = dir.clone();
+
+        // Concurrent save of REAL_DEBRID while push network phase is in flight
+        let concurrent_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let _guard = lock_concurrent.lock().await;
+            debrid::store_validated_key(&dir_concurrent, DebridServiceType::RealDebrid, "local_rd_concurrent")
+                .unwrap();
+            mark_debrid_service_dirty(&dir_concurrent, DebridServiceType::RealDebrid);
+        });
+
+        let path_r = disk_state_path.clone();
+        let path_w = disk_state_path.clone();
+        let client = Client::new();
+        let _outcome = push_pending_sections_locked(
+            &format!("http://{addr}"),
+            &client,
+            &dir,
+            &state_lock,
+            move || serde_json::from_str(&fs::read_to_string(&path_r).unwrap()).unwrap(),
+            move |st| {
+                fs::write(&path_w, serde_json::to_string(st).unwrap()).map_err(|e| e.to_string())
+            },
+        )
+        .await
+        .expect("push with conflict retry should succeed");
+
+        concurrent_task.await.unwrap();
+
+        let final_keys = debrid::load_all_keys(&dir);
+        assert_eq!(
+            final_keys.get(&DebridServiceType::RealDebrid).map(String::as_str),
+            Some("local_rd_concurrent"),
+            "concurrently saved dirty REAL_DEBRID key must not be overwritten by conflicting remote row"
+        );
+        assert_eq!(
+            final_keys.get(&DebridServiceType::Premiumize).map(String::as_str),
+            Some("remote_pm_key"),
+            "non-dirty PREMIUMIZE key from conflicting remote row must be mirrored locally after commit"
+        );
+        assert_eq!(
+            final_keys.get(&DebridServiceType::TorBox).map(String::as_str),
+            Some("local_tb_key")
+        );
+        let final_meta = load_sync_meta(&dir);
+        assert!(final_meta.dirty_debrid_services.contains_key("REAL_DEBRID"));
+        assert!(!final_meta.dirty_debrid_services.contains_key("TORBOX"));
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

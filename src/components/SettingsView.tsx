@@ -79,6 +79,7 @@ import {
   SafeModeState,
   UserProfile,
 } from "../model/state";
+import { DebridIntegrationsPanel } from "./DebridIntegrationsPanel";
 import { EditProfileModal } from "./EditProfileModal";
 import { PinKeypadModal } from "./PinKeypadModal";
 import { ProfileAvatarCircle, ProfileAvatarPicker } from "./ProfileAvatar";
@@ -120,7 +121,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { titleEn: "Home Row Order", titleAr: "ترتيب صفوف الرئيسية", keywords: "home row order reorder ترتيب صفوف", section: "layout" },
   { titleEn: "Player Engine & External Player", titleAr: "المشغّل المدمج والخارجي", keywords: "player mpv vlc external speed skip مشغل سرعة", section: "playback" },
   { titleEn: "Subtitles Language, Size & Style", titleAr: "إعدادات الترجمة", keywords: "subtitle srt vtt color size delay ترجمة خط", section: "playback" },
-  { titleEn: "Integrations & Sync Isolation", titleAr: "التكاملات وعزل المزامنة", keywords: "integrations debrid tmdb trakt tv phone تكامل", section: "integrations" },
+  { titleEn: "Integrations & Sync Isolation", titleAr: "التكاملات وعزل المزامنة", keywords: "integrations debrid torbox real-debrid alldebrid premiumize cloud tmdb trakt tv phone تكامل سحابة", section: "integrations" },
   { titleEn: "Safe Mode, Cache & Source Memory", titleAr: "الوضع الآمن والذاكرة المؤقتة", keywords: "safe mode clear cache history source memory وضع آمن مسح", section: "advanced" },
   { titleEn: "Diagnostic Report & Version", titleAr: "تقرير التشخيص والإصدار", keywords: "diagnostic crash report about version license تشخيص أعطال إصدار", section: "about" },
 ];
@@ -157,6 +158,8 @@ export function SettingsView({
   onUpdateState,
   onAccountSynced,
   onAddonsChanged,
+  onDebridChanged,
+  onPlayCloudUrl,
   onRestartNormally,
 }: {
   state: DesktopState;
@@ -173,6 +176,8 @@ export function SettingsView({
   ) => void;
   onAccountSynced: (nextAccount: PublicAccountState, nextState: DesktopState) => void;
   onAddonsChanged: () => void;
+  onDebridChanged: () => void;
+  onPlayCloudUrl: (title: string, url: string, serviceLabel: string) => void;
   onRestartNormally: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -2003,9 +2008,16 @@ export function SettingsView({
             </div>
           )}
 
-          {/* 7. INTEGRATIONS (TMDB + Trakt PC-only) */}
+          {/* 7. INTEGRATIONS (Debrid + TMDB + Trakt PC-only) */}
           {section === "integrations" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              <DebridIntegrationsPanel
+                isSignedIn={account.isSignedIn}
+                strings={strings}
+                onDebridChanged={onDebridChanged}
+                onPlayCloudUrl={onPlayCloudUrl}
+              />
+
               {/* TMDB Card */}
               <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>

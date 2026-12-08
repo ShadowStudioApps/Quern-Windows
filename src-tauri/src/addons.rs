@@ -112,6 +112,8 @@ pub struct StreamSource {
     pub description: String,
     pub url: Option<String>,
     pub info_hash: Option<String>,
+    #[serde(default)]
+    pub file_idx: Option<usize>,
     pub filename: Option<String>,
     pub size_label: Option<String>,
     pub quality_badge: Option<String>,
@@ -598,6 +600,7 @@ pub async fn fetch_streams_for_item(
                 .filter_map(|s| {
                     let stream_url = s["url"].as_str().map(|u| u.to_string());
                     let info_hash = s["infoHash"].as_str().map(|h| h.to_string());
+                    let file_idx = s["fileIdx"].as_u64().map(|n| n as usize);
                     if stream_url.is_none() && info_hash.is_none() {
                         return None;
                     }
@@ -625,6 +628,7 @@ pub async fn fetch_streams_for_item(
                         description,
                         url: stream_url,
                         info_hash,
+                        file_idx,
                         filename,
                         size_label,
                         quality_badge,

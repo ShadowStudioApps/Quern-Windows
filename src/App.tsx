@@ -994,6 +994,34 @@ export function App() {
                   }
                 }}
                 onAddonsChanged={() => void reloadHomeCatalogs()}
+                onDebridChanged={() => scheduleDebouncedPush(false)}
+                onPlayCloudUrl={(title, url, serviceLabel) => {
+                  const cloudSource: StreamSource = {
+                    addonId: `debrid:${serviceLabel.toLowerCase()}`,
+                    addonName: serviceLabel,
+                    title,
+                    description: "",
+                    url,
+                    infoHash: null,
+                    filename: title,
+                    sizeLabel: null,
+                    qualityBadge: null,
+                    origin: "addon",
+                  };
+                  setPlayback({
+                    contentId: `cloud_${Date.now().toString(36)}`,
+                    mediaType: "movie",
+                    streamId: `cloud_${Date.now().toString(36)}`,
+                    title,
+                    posterUrl: null,
+                    backdropUrl: null,
+                    expectedRuntimeMinutes: null,
+                    nextEpisode: null,
+                    source: cloudSource,
+                    allSources: [cloudSource],
+                    resumePositionMs: 0,
+                  });
+                }}
                 onRestartNormally={() => void handleRestartNormally()}
               />
             )}

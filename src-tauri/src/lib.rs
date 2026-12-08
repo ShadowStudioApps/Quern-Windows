@@ -1,6 +1,7 @@
 mod account;
 mod addons;
 mod crypto;
+mod debrid;
 mod mpv_player;
 mod pin;
 mod plugins;
@@ -11,8 +12,9 @@ mod trakt;
 
 use account::{load_session, sign_in_email_password, PublicAccountState, SUPABASE_URL};
 use sync::{
-    clear_tombstones_for_live_items, delete_account_remote, mark_profile_pin_dirty,
-    push_pending_sections_locked, record_favorite_deletion as sync_record_favorite_deletion,
+    clear_tombstones_for_live_items, delete_account_remote, is_secrets_sync_ready,
+    mark_debrid_service_dirty, mark_profile_pin_dirty, push_pending_sections_locked,
+    record_favorite_deletion as sync_record_favorite_deletion,
     record_plugin_repo_deletion as sync_record_plugin_repo_deletion,
     record_progress_deletions as sync_record_progress_deletions, sign_out_with_flush,
     sync_all_two_way_locked,
@@ -1422,6 +1424,93 @@ async fn trakt_scrobble(
     .await;
 }
 
+// --- Debrid (TorBox, Real-Debrid, AllDebrid, Premiumize — DPAPI keys in Rust only) ---
+
+#[tauri::command]
+fn debrid_connected_services() -> Vec<debrid::DebridServiceType> {
+    debrid::connected_services(&state_dir())
+}
+
+#[tauri::command]
+async fn debrid_status_all() -> Vec<debrid::DebridAccountStatus> {
+    let dir = state_dir();
+    let sync_ready = is_secrets_sync_ready(&dir);
+    let mut list = debrid::status_all(&dir).await;
+    for s in &mut list {
+        s.sync_ready = sync_ready;
+    }
+    list
+}
+
+#[tauri::command]
+async fn debrid_save_key(
+    service: debrid::DebridServiceType,
+    key: String,
+) -> Result<debrid::DebridAccountStatus, String> {
+    let dir = state_dir();
+    let trimmed = key.trim().to_string();
+    // B2: Validate over the network OUTSIDE STATE_LOCK
+    let mut status = if trimmed.is_empty() {
+        debrid::DebridAccountStatus::disconnected(service, None)
+    } else {
+        debrid::validate_key(&dir, service, &trimmed).await
+    };
+
+    // B2 & B3: Under STATE_LOCK, write debrid_keys.dpapi AND mark dirty atomically (even if signed out)
+    if trimmed.is_empty() || status.connected {
+        let _guard = state_lock().lock().await;
+        let changed = debrid::store_validated_key(&dir, service, &trimmed)?;
+        if changed {
+            mark_debrid_service_dirty(&dir, service);
+        }
+        status.sync_ready = is_secrets_sync_ready(&dir);
+    } else {
+        status.sync_ready = is_secrets_sync_ready(&dir);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+async fn debrid_remove_key(service: debrid::DebridServiceType) -> Result<(), String> {
+    let dir = state_dir();
+    // B2 & B3: Under STATE_LOCK, remove key AND mark dirty atomically (even if signed out)
+    let _guard = state_lock().lock().await;
+    let removed = debrid::remove_key(&dir, service)?;
+    if removed {
+        mark_debrid_service_dirty(&dir, service);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn debrid_check_cached(
+    hashes: Vec<String>,
+) -> HashMap<String, debrid::DebridServiceType> {
+    debrid::check_cached_hashes(&state_dir(), hashes).await
+}
+
+#[tauri::command]
+async fn debrid_resolve(
+    info_hash: String,
+    file_idx: Option<usize>,
+    preferred_service: Option<debrid::DebridServiceType>,
+) -> Option<String> {
+    debrid::resolve_info_hash(&state_dir(), &info_hash, file_idx, preferred_service).await
+}
+
+#[tauri::command]
+async fn debrid_cloud_list() -> Vec<debrid::DebridCloudItem> {
+    debrid::get_all_cloud_items(&state_dir()).await
+}
+
+#[tauri::command]
+async fn debrid_cloud_item_url(
+    service: debrid::DebridServiceType,
+    id: String,
+) -> Option<String> {
+    debrid::get_cloud_item_url(&state_dir(), service, &id).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
@@ -1501,7 +1590,15 @@ pub fn run() {
             trakt_request_device_code,
             trakt_poll_device_token,
             trakt_disconnect,
-            trakt_scrobble
+            trakt_scrobble,
+            debrid_connected_services,
+            debrid_status_all,
+            debrid_save_key,
+            debrid_remove_key,
+            debrid_check_cached,
+            debrid_resolve,
+            debrid_cloud_list,
+            debrid_cloud_item_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");

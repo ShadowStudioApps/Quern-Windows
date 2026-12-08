@@ -580,3 +580,115 @@ export async function traktScrobble(
     // Silent by design: never interrupt playback
   }
 }
+
+// --- Debrid (TorBox, Real-Debrid, AllDebrid, Premiumize — DPAPI keys in Rust only) ---
+
+export type DebridServiceType = "TORBOX" | "REAL_DEBRID" | "ALL_DEBRID" | "PREMIUMIZE";
+
+export const DEBRID_SERVICE_LABELS: Record<DebridServiceType, string> = {
+  TORBOX: "TorBox",
+  REAL_DEBRID: "Real-Debrid",
+  ALL_DEBRID: "AllDebrid",
+  PREMIUMIZE: "Premiumize",
+};
+
+export interface DebridAccountStatus {
+  service: DebridServiceType;
+  displayName: string;
+  connected: boolean;
+  username: string | null;
+  plan: string | null;
+  expiresAt: string | null;
+  daysRemaining: number | null;
+  expiringSoon: boolean;
+  syncReady: boolean;
+  error: string | null;
+}
+
+export interface DebridCloudItem {
+  service: DebridServiceType;
+  id: string;
+  name: string;
+  size: number | null;
+  status: string;
+  progressPercent: number | null;
+  ready: boolean;
+}
+
+export async function debridConnectedServices(): Promise<DebridServiceType[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<DebridServiceType[]>("debrid_connected_services");
+  } catch {
+    return [];
+  }
+}
+
+export async function debridStatusAll(): Promise<DebridAccountStatus[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<DebridAccountStatus[]>("debrid_status_all");
+  } catch {
+    return [];
+  }
+}
+
+export async function debridSaveKey(
+  service: DebridServiceType,
+  key: string
+): Promise<DebridAccountStatus> {
+  return invoke<DebridAccountStatus>("debrid_save_key", { service, key });
+}
+
+export async function debridRemoveKey(service: DebridServiceType): Promise<void> {
+  await invoke("debrid_remove_key", { service });
+}
+
+export async function debridCheckCached(
+  hashes: string[]
+): Promise<Record<string, DebridServiceType>> {
+  if (!isTauriRuntime() || hashes.length === 0) return {};
+  try {
+    return await invoke<Record<string, DebridServiceType>>("debrid_check_cached", { hashes });
+  } catch {
+    return {};
+  }
+}
+
+export async function debridResolve(
+  infoHash: string,
+  fileIdx?: number | null,
+  preferredService?: DebridServiceType | null
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string | null>("debrid_resolve", {
+      infoHash,
+      fileIdx: fileIdx ?? null,
+      preferredService: preferredService ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function debridCloudList(): Promise<DebridCloudItem[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<DebridCloudItem[]>("debrid_cloud_list");
+  } catch {
+    return [];
+  }
+}
+
+export async function debridCloudItemUrl(
+  service: DebridServiceType,
+  id: string
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string | null>("debrid_cloud_item_url", { service, id });
+  } catch {
+    return null;
+  }
+}

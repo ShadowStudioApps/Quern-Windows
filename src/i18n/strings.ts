@@ -226,6 +226,23 @@ export interface QuernStrings {
   deleteProfileBtn: string;
   deleteProfileConfirmTitle: string;
   deleteProfileConfirmBody: string;
+  debridSectionTitle: string;
+  debridConnected: string;
+  debridNotConnected: string;
+  debridInvalidKey: string;
+  debridKeyPlaceholder: string;
+  debridSaveBtn: string;
+  debridRemoveBtn: string;
+  debridDaysRemaining: string;
+  debridExpired: string;
+  debridLocalOnlyNote: string;
+  debridCloudTitle: string;
+  debridCloudQueue: string;
+  debridCloudReady: string;
+  debridCloudEmpty: string;
+  debridCloudLoading: string;
+  debridResolvingStream: string;
+  debridResolveFailed: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -477,6 +494,23 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     deleteProfileBtn: "Delete Profile",
     deleteProfileConfirmTitle: "Delete this profile?",
     deleteProfileConfirmBody: "This removes the profile from your account. Watch history and favorites for it will no longer appear.",
+    debridSectionTitle: "Debrid Services",
+    debridConnected: "Connected",
+    debridNotConnected: "Not connected",
+    debridInvalidKey: "Invalid key",
+    debridKeyPlaceholder: "Enter API key",
+    debridSaveBtn: "Save",
+    debridRemoveBtn: "Remove",
+    debridDaysRemaining: "days remaining",
+    debridExpired: "Expired",
+    debridLocalOnlyNote: "Saved on this PC. Add a Debrid key once from the TV or phone to sync it.",
+    debridCloudTitle: "Debrid Cloud",
+    debridCloudQueue: "Queue (Downloading / Uncached)",
+    debridCloudReady: "Ready to Play",
+    debridCloudEmpty: "No cloud items found across your connected Debrid services.",
+    debridCloudLoading: "Loading Debrid cloud library…",
+    debridResolvingStream: "Resolving stream via Debrid…",
+    debridResolveFailed: "Could not resolve this torrent stream through your connected Debrid services.",
   },
   ar: {
     brand: "QUERN",
@@ -726,5 +760,22 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     deleteProfileBtn: "حذف البروفايل",
     deleteProfileConfirmTitle: "حذف هذا البروفايل؟",
     deleteProfileConfirmBody: "سيتم حذف هذا البروفايل من حسابك ولن تظهر مفضلته أو سجل مشاهدته.",
+    debridSectionTitle: "خدمات Debrid",
+    debridConnected: "متصل",
+    debridNotConnected: "غير متصل",
+    debridInvalidKey: "مفتاح غير صالح",
+    debridKeyPlaceholder: "أدخل مفتاح API",
+    debridSaveBtn: "حفظ",
+    debridRemoveBtn: "إزالة",
+    debridDaysRemaining: "يوم متبقٍ",
+    debridExpired: "منتهي الصلاحية",
+    debridLocalOnlyNote: "محفوظ على هذا الجهاز. أضف مفتاح Debrid مرة واحدة من التلفاز أو الهاتف لمزامنته.",
+    debridCloudTitle: "سحابة Debrid",
+    debridCloudQueue: "قائمة الانتظار (جاري التحميل / غير مخزّن)",
+    debridCloudReady: "جاهز للتشغيل",
+    debridCloudEmpty: "لا توجد عناصر سحابية في خدمات Debrid المتصلة.",
+    debridCloudLoading: "جاري تحميل مكتبة Debrid السحابية…",
+    debridResolvingStream: "جاري تجهيز الرابط عبر Debrid…",
+    debridResolveFailed: "تعذّر تجهيز رابط التورنت عبر خدمات Debrid المتصلة.",
   },
 };

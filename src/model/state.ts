@@ -97,6 +97,7 @@ export interface StreamSource {
   description: string;
   url: string | null;
   infoHash: string | null;
+  fileIdx?: number | null;
   filename: string | null;
   sizeLabel: string | null;
   qualityBadge: string | null;
