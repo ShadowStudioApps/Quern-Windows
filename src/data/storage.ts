@@ -169,18 +169,20 @@ export interface PluginFetchResponse {
 }
 
 export async function pluginFetch(
+  repoId: string,
+  pluginId: string,
   url: string,
   method: string,
   headers: Record<string, string>,
-  body: string | null,
-  allowedHosts: string[]
+  body: string | null
 ): Promise<PluginFetchResponse> {
   return invoke<PluginFetchResponse>("plugin_fetch", {
+    repoId,
+    pluginId,
     url,
     method,
     headers,
     body,
-    allowedHosts,
   });
 }
 

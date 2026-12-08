@@ -110,6 +110,7 @@ export function VideoPlayerModal({
   const firstFrameLoggedRef = useRef<boolean>(false);
   const playStartMsRef = useRef<number>(Date.now());
   const shortRejectedRef = useRef<boolean>(false);
+  const wasFullscreenOnOpenRef = useRef<boolean>(false);
 
   const [engineMode, setEngineMode] = useState<"checking" | "mpv" | "html5">("checking");
   const [currentSource, setCurrentSource] = useState<StreamSource>(initialSource);
@@ -641,21 +642,54 @@ export function VideoPlayerModal({
     if (isTauri()) {
       void (async () => {
         const win = getCurrentWindow();
-        if (await win.isFullscreen()) {
-          await win.setFullscreen(false);
+        const curFs = await win.isFullscreen().catch(() => false);
+        // Restore exact fullscreen state from before the player opened:
+        // stay fullscreen if app was fullscreen before; leave fullscreen only if player entered it.
+        if (curFs !== wasFullscreenOnOpenRef.current) {
+          await win.setFullscreen(wasFullscreenOnOpenRef.current).catch(() => {});
         }
         await mpvStop();
         onClose();
       })();
     } else {
+      const curFs = Boolean(document.fullscreenElement);
+      if (curFs && !wasFullscreenOnOpenRef.current) {
+        void document.exitFullscreen().catch(() => {});
+      }
       onClose();
     }
   }, [onClose, onSaveProgress]);
 
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
+    let initialCaptured = false;
+    const syncFs = () => {
+      if (isTauri()) {
+        void getCurrentWindow()
+          .isFullscreen()
+          .then((fs) => {
+            if (!initialCaptured) {
+              initialCaptured = true;
+              wasFullscreenOnOpenRef.current = fs;
+            }
+            setIsFullscreen(fs);
+          })
+          .catch(() => {});
+      } else {
+        const fs = Boolean(document.fullscreenElement);
+        if (!initialCaptured) {
+          initialCaptured = true;
+          wasFullscreenOnOpenRef.current = fs;
+        }
+        setIsFullscreen(fs);
+      }
+    };
+    syncFs();
+    window.addEventListener("resize", syncFs);
+    document.addEventListener("fullscreenchange", syncFs);
+    return () => {
+      window.removeEventListener("resize", syncFs);
+      document.removeEventListener("fullscreenchange", syncFs);
+    };
   }, []);
 
   // Keyboard shortcuts

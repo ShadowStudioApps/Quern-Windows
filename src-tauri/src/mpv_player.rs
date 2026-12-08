@@ -333,7 +333,7 @@ pub fn start_mpv(
         .arg(format!("--volume={}", volume.clamp(0.0, 100.0).round() as i32))
         .arg(format!("--speed={:.2}", speed.clamp(0.25, 4.0)))
         .arg(format!("--input-ipc-server={pipe_path}"))
-        .arg("--user-agent=QuernWindows/0.4.0")
+        .arg(format!("--user-agent=QuernWindows/{}", env!("CARGO_PKG_VERSION")))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -341,7 +341,7 @@ pub fn start_mpv(
     if start_sec > 3.0 {
         cmd.arg(format!("--start=+{:.1}", start_sec));
     }
-    cmd.arg(&trimmed);
+    cmd.arg("--").arg(&trimmed);
 
     let child = cmd.spawn().map_err(|e| format!("Failed to launch mpv: {e}"))?;
 

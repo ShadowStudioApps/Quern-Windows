@@ -1,0 +1,122 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-BpTKv5F7Gf3GNKedUeHGPmeL0++an0nCWBNAhqtABvs=' blob:; worker-src blob:; connect-src 'none';">
+</head>
+<body>
+<script>(function () {
+  var activeNonce = null;
+  var worker = null;
+  var workerUrl = null;
+
+  function teardown() {
+    try { if (worker) worker.terminate(); } catch (_) {}
+    try { if (workerUrl) URL.revokeObjectURL(workerUrl); } catch (_) {}
+    worker = null;
+    workerUrl = null;
+  }
+
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== window.parent) return;
+    var msg = ev.data;
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "fetch_res" && worker && activeNonce && msg.nonce === activeNonce) {
+      worker.postMessage({ type: "fetch_res", id: msg.id, response: msg.response, error: msg.error });
+      return;
+    }
+
+    if (msg.type === "start" && !activeNonce && typeof msg.nonce === "string" && msg.nonce.length >= 16) {
+      activeNonce = msg.nonce;
+      teardown();
+      var workerCode = [
+        '"use strict";',
+        'try { self.fetch = undefined; } catch (_) {}',
+        'try { self.XMLHttpRequest = undefined; } catch (_) {}',
+        'try { self.WebSocket = undefined; } catch (_) {}',
+        'try { self.EventSource = undefined; } catch (_) {}',
+        'try { self.importScripts = undefined; } catch (_) {}',
+        'try { self.Worker = undefined; } catch (_) {}',
+        'try { self.SharedWorker = undefined; } catch (_) {}',
+        'var _fetchCounter = 0;',
+        'var _pending = new Map();',
+        'self.quernLog = function () {};',
+        'self.quernFetch = function (url, options) {',
+        '  var id = ++_fetchCounter;',
+        '  return new Promise(function (resolve, reject) {',
+        '    _pending.set(id, { resolve: resolve, reject: reject });',
+        '    self.postMessage({',
+        '      type: "fetch",',
+        '      id: id,',
+        '      url: String(url || ""),',
+        '      method: (options && options.method) ? String(options.method) : "GET",',
+        '      headers: (options && options.headers && typeof options.headers === "object") ? options.headers : {},',
+        '      body: (options && options.body != null) ? String(options.body) : null',
+        '    });',
+        '  });',
+        '};',
+        'self.onmessage = async function (e) {',
+        '  var m = e.data || {};',
+        '  if (m.type === "fetch_res") {',
+        '    var p = _pending.get(m.id);',
+        '    if (!p) return;',
+        '    _pending.delete(m.id);',
+        '    if (m.error) p.reject(new Error(m.error));',
+        '    else p.resolve(m.response);',
+        '    return;',
+        '  }',
+        '  if (m.type === "run") {',
+        '    try {',
+        '      ' + String(msg.scriptCode || ""),
+        '      var fn = (typeof getStreams === "function")',
+        '        ? getStreams',
+        '        : (self.quernPlugin && typeof self.quernPlugin.getStreams === "function" ? self.quernPlugin.getStreams : null);',
+        '      if (!fn) {',
+        '        self.postMessage({ type: "done", error: "Plugin does not define getStreams(request)" });',
+        '        return;',
+        '      }',
+        '      var out = await fn(m.request);',
+        '      self.postMessage({ type: "done", result: out });',
+        '    } catch (err) {',
+        '      self.postMessage({ type: "done", error: String(err && err.message ? err.message : err) });',
+        '    }',
+        '  }',
+        '};'
+      ].join("\n");
+
+      var blob = new Blob([workerCode], { type: "application/javascript" });
+      workerUrl = URL.createObjectURL(blob);
+      worker = new Worker(workerUrl);
+
+      worker.onerror = function (e) {
+        teardown();
+        window.parent.postMessage({ nonce: activeNonce, type: "done", error: e.message || "Plugin worker error" }, "*");
+      };
+
+      worker.onmessage = function (e) {
+        var d = e.data || {};
+        if (d.type === "fetch") {
+          window.parent.postMessage({
+            nonce: activeNonce,
+            type: "fetch",
+            id: d.id,
+            url: d.url,
+            method: d.method,
+            headers: d.headers,
+            body: d.body
+          }, "*");
+        } else if (d.type === "done") {
+          teardown();
+          window.parent.postMessage({ nonce: activeNonce, type: "done", result: d.result, error: d.error }, "*");
+        }
+      };
+
+      worker.postMessage({ type: "run", request: msg.request });
+    }
+  });
+
+  window.parent.postMessage({ type: "quern_sandbox_ready" }, "*");
+})();</script>
+</body>
+</html>

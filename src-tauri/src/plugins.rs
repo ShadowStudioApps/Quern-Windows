@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
@@ -80,7 +80,7 @@ fn is_valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
-pub fn extract_host_from_https_url(raw: &str) -> Result<String, String> {
+pub fn extract_host_and_port_from_https_url(raw: &str) -> Result<(String, u16), String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with("https://") {
         return Err("Only https:// URLs are allowed for plugins".to_string());
@@ -93,13 +93,106 @@ pub fn extract_host_from_https_url(raw: &str) -> Result<String, String> {
     if authority.is_empty() || authority.contains('@') {
         return Err("Invalid plugin URL authority".to_string());
     }
-    let host = if authority.starts_with('[') {
+    if authority.starts_with('[') {
         return Err("IPv6 literals are not allowed for plugins".to_string());
-    } else {
-        authority.split(':').next().unwrap_or_default().to_ascii_lowercase()
+    }
+    let mut parts = authority.split(':');
+    let host = parts.next().unwrap_or_default().to_ascii_lowercase();
+    let port = match parts.next() {
+        Some(p) => p
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| "Invalid port in plugin URL".to_string())?,
+        None => 443,
     };
+    if parts.next().is_some() {
+        return Err("Invalid plugin URL authority".to_string());
+    }
     validate_public_hostname(&host)?;
-    Ok(host)
+    Ok((host, port))
+}
+
+pub fn extract_host_from_https_url(raw: &str) -> Result<String, String> {
+    extract_host_and_port_from_https_url(raw).map(|(host, _)| host)
+}
+
+pub fn is_public_unicast_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _d] = ip.octets();
+    if ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_unspecified()
+    {
+        return false;
+    }
+    // 0.0.0.0/8 ("this network")
+    if a == 0 {
+        return false;
+    }
+    // CGNAT 100.64.0.0/10
+    if a == 100 && (b & 0b1100_0000) == 64 {
+        return false;
+    }
+    // IETF protocol assignments / documentation / benchmarking / reserved
+    if (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 240
+    {
+        return false;
+    }
+    true
+}
+
+pub fn is_public_unicast_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_unicast_ipv4(v4);
+    }
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    let segs = ip.segments();
+    // Unique-local fc00::/7
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    // Link-local fe80::/10
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    // Documentation 2001:db8::/32
+    if segs[0] == 0x2001 && segs[1] == 0x0db8 {
+        return false;
+    }
+    true
+}
+
+pub fn is_public_unicast_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_unicast_ipv4(v4),
+        IpAddr::V6(v6) => is_public_unicast_ipv6(v6),
+    }
+}
+
+async fn resolve_and_validate_host(host: &str, port: u16) -> Result<SocketAddr, String> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("DNS resolution failed for '{host}': {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("DNS returned no addresses for '{host}'"));
+    }
+    for addr in &addrs {
+        if !is_public_unicast_ip(addr.ip()) {
+            return Err(format!("Blocked non-public IP resolved for '{host}'"));
+        }
+    }
+    Ok(addrs[0])
 }
 
 pub fn validate_public_hostname(host: &str) -> Result<(), String> {
@@ -329,21 +422,25 @@ pub async fn execute_plugin_fetch(
         .map(|h| h.trim().to_ascii_lowercase())
         .collect();
 
-    let client = Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(5))
-        .user_agent("QuernWindows/1.12.0")
-        .build()
-        .map_err(|e| e.to_string())?;
-
     let mut current_url = url.trim().to_string();
     let mut hops = 0usize;
 
     loop {
-        let host = extract_host_from_https_url(&current_url)?;
+        let (host, port) = extract_host_and_port_from_https_url(&current_url)?;
         if !allowed_set.iter().any(|a| a == &host) {
             return Err(format!("Host '{host}' is not in plugin declared hosts"));
         }
+
+        // Resolve DNS once, validate every IP is public unicast, and pin the checked SocketAddr
+        // so reqwest never performs a second DNS lookup (prevents DNS rebinding / SSRF).
+        let checked_addr = resolve_and_validate_host(&host, port).await?;
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .resolve(&host, checked_addr)
+            .timeout(Duration::from_secs(5))
+            .user_agent(format!("QuernWindows/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| e.to_string())?;
 
         let mut req = if clean_method == "POST" && hops == 0 {
             client.post(&current_url)
@@ -410,5 +507,57 @@ pub async fn execute_plugin_fetch(
             body: text,
             headers: resp_headers,
         });
+    }
+}
+
+#[cfg(test)]
+mod ip_classifier_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn is_pub(s: &str) -> bool {
+        is_public_unicast_ip(IpAddr::from_str(s).expect("valid ip"))
+    }
+
+    #[test]
+    fn rejects_private_loopback_link_local_cgnat_multicast_and_ula() {
+        // Loopback
+        assert!(!is_pub("127.0.0.1"));
+        assert!(!is_pub("127.255.255.254"));
+        assert!(!is_pub("::1"));
+        // Private IPv4 (RFC 1918)
+        assert!(!is_pub("10.0.0.1"));
+        assert!(!is_pub("172.16.0.1"));
+        assert!(!is_pub("172.31.255.254"));
+        assert!(!is_pub("192.168.1.1"));
+        // Link-local
+        assert!(!is_pub("169.254.169.254"));
+        assert!(!is_pub("fe80::1"));
+        // CGNAT (100.64.0.0/10)
+        assert!(!is_pub("100.64.0.1"));
+        assert!(!is_pub("100.127.255.254"));
+        // Unique-local IPv6 (fc00::/7)
+        assert!(!is_pub("fc00::1"));
+        assert!(!is_pub("fd12:3456:789a::1"));
+        // Unspecified & multicast
+        assert!(!is_pub("0.0.0.0"));
+        assert!(!is_pub("::"));
+        assert!(!is_pub("224.0.0.1"));
+        assert!(!is_pub("ff02::1"));
+        // IPv4-mapped IPv6 private/loopback
+        assert!(!is_pub("::ffff:127.0.0.1"));
+        assert!(!is_pub("::ffff:192.168.1.10"));
+        assert!(!is_pub("::ffff:100.64.0.5"));
+    }
+
+    #[test]
+    fn accepts_public_unicast_addresses() {
+        assert!(is_pub("1.1.1.1"));
+        assert!(is_pub("8.8.8.8"));
+        assert!(is_pub("93.184.216.34"));
+        assert!(is_pub("100.63.255.254"));
+        assert!(is_pub("100.128.0.1"));
+        assert!(is_pub("2606:4700:4700::1111"));
+        assert!(is_pub("::ffff:1.1.1.1"));
     }
 }

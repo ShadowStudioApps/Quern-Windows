@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Bookmark, Search } from "lucide-react";
 import { DetailView } from "./components/DetailView";
+import { FullscreenButton } from "./components/FullscreenButton";
 import { HomeView, PosterCard } from "./components/HomeView";
 import { NavRail } from "./components/NavRail";
 import { ProfileBackgroundLayer } from "./components/ProfileBackground";
@@ -103,6 +105,107 @@ export function App() {
   const [searchResults, setSearchResults] = useState<MediaItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchRan, setSearchRan] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const isTauriEnv = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+  const syncFullscreenState = useCallback(async () => {
+    if (isTauriEnv) {
+      try {
+        const fs = await getCurrentWindow().isFullscreen();
+        setIsFullscreen(fs);
+      } catch {
+        // ignore
+      }
+    } else {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    }
+  }, [isTauriEnv]);
+
+  const setWindowFullscreen = useCallback(
+    async (next: boolean) => {
+      if (isTauriEnv) {
+        try {
+          const win = getCurrentWindow();
+          await win.setFullscreen(next);
+          setIsFullscreen(await win.isFullscreen());
+        } catch {
+          // ignore
+        }
+      } else {
+        try {
+          if (next && !document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+          } else if (!next && document.fullscreenElement) {
+            await document.exitFullscreen();
+          }
+          setIsFullscreen(Boolean(document.fullscreenElement));
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [isTauriEnv]
+  );
+
+  const toggleAppFullscreen = useCallback(() => {
+    void (async () => {
+      if (isTauriEnv) {
+        try {
+          const win = getCurrentWindow();
+          const cur = await win.isFullscreen();
+          await win.setFullscreen(!cur);
+          setIsFullscreen(await win.isFullscreen());
+        } catch {
+          // ignore
+        }
+      } else {
+        await setWindowFullscreen(!Boolean(document.fullscreenElement));
+      }
+    })();
+  }, [isTauriEnv, setWindowFullscreen]);
+
+  // Read real fullscreen state on start and on every window resize / fullscreenchange
+  useEffect(() => {
+    void syncFullscreenState();
+    const onResize = () => {
+      void syncFullscreenState();
+    };
+    window.addEventListener("resize", onResize);
+    document.addEventListener("fullscreenchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("fullscreenchange", onResize);
+    };
+  }, [syncFullscreenState]);
+
+  // Global F11 toggle and conditional Esc exit (only when no player, dialog or text field handles Esc)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F11") {
+        e.preventDefault();
+        toggleAppFullscreen();
+        return;
+      }
+      if (e.key === "Escape" && isFullscreen && !playback && !e.defaultPrevented) {
+        if (document.querySelector(".q-modal-backdrop")) return;
+        const active = document.activeElement as HTMLElement | null;
+        if (
+          active &&
+          (active.tagName === "INPUT" ||
+            active.tagName === "TEXTAREA" ||
+            active.tagName === "SELECT" ||
+            active.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        void setWindowFullscreen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFullscreen, playback, toggleAppFullscreen, setWindowFullscreen]);
 
   const inDetailsRef = useRef(false);
   const launchTsRef = useRef(Date.now());
@@ -409,6 +512,15 @@ export function App() {
     <div className="q-app" style={{ zoom: playback ? "100%" : `${state.uiScalePercent}%` }}>
       {!playback && (
         <TitleBar brand={strings.brand} theme={effectiveTheme} safeMode={safeMode.safeModeActive} />
+      )}
+      {!playback && (
+        <FullscreenButton
+          isFullscreen={isFullscreen}
+          topOffsetPx={!pickerOpen && isTopBar ? 104 : 54}
+          enterLabel={strings.enterFullscreen}
+          exitLabel={strings.exitFullscreen}
+          onToggle={toggleAppFullscreen}
+        />
       )}
 
       {pickerOpen ? (
@@ -742,7 +854,10 @@ export function App() {
               };
             });
           }}
-          onClose={() => setPlayback(null)}
+          onClose={() => {
+            setPlayback(null);
+            void syncFullscreenState();
+          }}
         />
       )}
     </div>

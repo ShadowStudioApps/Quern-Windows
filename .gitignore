@@ -18,6 +18,8 @@ npm-debug.log*
 .env
 .env.*
 local.properties
+secrets.properties
+src-tauri/secrets.env
 
 # Code-signing material & keys
 *.pfx

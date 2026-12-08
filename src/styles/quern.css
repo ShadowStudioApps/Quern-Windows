@@ -384,6 +384,34 @@ html.q-mpv-active .q-app {
   color: #fef3c7;
 }
 
+.q-fullscreen-fab {
+  position: fixed;
+  inset-inline-end: 24px;
+  z-index: 35;
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(35, 43, 54, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(12px);
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.q-fullscreen-fab:hover {
+  background: #2c3645;
+  border-color: rgba(255, 255, 255, 0.32);
+  transform: scale(1.03);
+}
+
+.q-fullscreen-fab:focus-visible {
+  outline: 2px solid var(--q-focus-ring);
+  outline-offset: 3px;
+}
+
 .q-btn.danger {
   color: #fca5a5;
   border-color: rgba(248, 113, 113, 0.35);

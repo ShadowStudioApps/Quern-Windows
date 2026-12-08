@@ -64,16 +64,25 @@ Keep the version identical across all three files:
 
 Use patch bumps for fixes only, minor bumps for real features, and never skip version numbers.
 
-## Open Items (Missing vs. Android 1.13.0)
+## Open Items (Missing vs. Android 1.14.1)
 
-Verified as not yet implemented in `Quern-Windows`:
-- **Automatic skip segments:** MKV chapter Range reader, IntroDB client, sibling intro borrowing, fallback outro, and seek-bar segment/chapter markers.
-- **Kids profiles:** Creation-only Kids flag, fail-closed rating filter across Home/Search/Continue Watching, and local TMDB `/find` rating cache.
-- **Two-way account sync:** Currently pulls sections on sign-in/Sync Now; does not push local edits, tombstones, `settings_desktop`, or `device_<id>` rows back to Supabase.
-- **Integrations:** Debrid services (TorBox, Real-Debrid, AllDebrid, Premiumize), personal media servers (Jellyfin, Emby, Plex, WebDAV), and TMDB/Trakt clients.
-- **Search & Details parity:** Normalized Arabic fallback for addon catalog search, clickable Cast filmography grid, Spoiler Shield for episode recaps, and Trailers section.
-- **Profile PIN lock:** Hashed PIN verification/management synced via the `secrets` section.
-- **Updates & sync codes:** GitHub release update checker / "What's new" dialog, `QUERN1:` portable sync code export/import, and Stremio account import.
+See `docs/parity-android-1.14.1.md` for the full audit and step-by-step plan. Kids profiles / age-rating filtering were removed in Android 1.13.1 and are intentionally excluded.
+
+- **Step 4 — Two-way account sync:** Debounced push, optimistic revisions, 60-day tombstones, `settings_desktop`, `device_<id>`, sign-out flush, Delete Account RPC.
+- **Step 5 — Profile PIN at launch:** Cold-start PIN gate (single & multi-profile), `secrets.profilePins` compatibility, wrong-attempt lockout, Settings > Profile PIN editor.
+- **Step 6 — TMDB & Trakt:** Built-in TMDB key in Rust only (build-time `src-tauri/secrets.env` / `option_env!("QUERN_TMDB_KEY")`, Tauri command proxy, never in JS/`dist/`/logs/sync/backups/diagnostics/UI; images/cast/Details only), user TMDB override, Trakt device-code auth & scrobbling.
+- **Step 7 — Debrid services:** TorBox, Real-Debrid, AllDebrid, Premiumize (encrypted keys, cache badges, cloud library, uncached queue).
+- **Step 8 — Personal media servers:** Jellyfin, Emby, Plex, WebDAV (Home rows, search, playback).
+- **Step 9 — Home & Continue Watching parity:** 6h manifest auto-refresh, extra-with-options catalogs, Collections TMDB Discover/List folders, Continue Watching hydration & card actions.
+- **Step 10 — Details enrichment:** "More like this" row, watched badges & Mark as watched, cast photos (`w185`) & Cast filmography grid, Trailers.
+- **Step 11 — Details spoilers & seasons:** Spoiler Shield, "Previously on" gating, Season-complete card.
+- **Step 12 — Honest source badges & series memory:** Structured source badges (`HonestSourceInfo`) and per-series audio/subtitle/source memory.
+- **Step 13 — Automatic skip segments:** Matroska/mpv chapters, IntroDB, sibling intro borrowing, fallback outro, seek-bar chapter ticks/markers, ODbL credit.
+- **Step 14 — Player polish:** Next Episode countdown, "Still watching?" prompt, cinematic pause screen, layered Esc/BACK dismissal.
+- **Step 15 — Search & memory:** Normalized Arabic fallback, ScreenMemory scroll retention, optional voice search.
+- **Step 16 — App updates & "What's new":** GitHub Releases check (Windows asset naming to be agreed with owner first) & bilingual "What's new" dialog.
+- **Step 17 — Sync codes & Stremio import:** `QUERN1:` portable sync codes and Stremio account import.
+- **Step 18 — Visual & i18n polish:** Additional 21 avatars from 1.14.0, custom nav icons, extra UI languages (FR/ES/DE/TR/RU/PT).
 
 ## Communication
 

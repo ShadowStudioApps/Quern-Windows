@@ -724,6 +724,109 @@ fn mpv_sync_bounds(window: WebviewWindow) {
     sync_window_bounds(&window);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ExternalLaunchPlan {
+    Player {
+        label: String,
+        bin: String,
+        args: Vec<String>,
+    },
+    ShellOpen {
+        url: String,
+    },
+}
+
+fn validate_external_stream_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Only http/https stream URLs can be launched".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Stream URL contains invalid control characters".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn build_external_launch_plan(
+    url: &str,
+    title: &str,
+    start_sec: Option<u64>,
+    subtitle_url: Option<&str>,
+    target: Option<(String, String)>,
+) -> Result<ExternalLaunchPlan, String> {
+    let clean_url = validate_external_stream_url(url)?;
+    let Some((label, bin)) = target else {
+        return Ok(ExternalLaunchPlan::ShellOpen { url: clean_url });
+    };
+
+    let mut args = Vec::new();
+    if label == "mpv" {
+        args.push(format!("--force-media-title={title}"));
+        args.push("--hwdec=auto-safe".to_string());
+        args.push("--vo=gpu-next".to_string());
+        args.push("--gpu-api=d3d11".to_string());
+        if let Some(sec) = start_sec.filter(|s| *s > 3) {
+            args.push(format!("--start=+{sec}"));
+        }
+        if let Some(sub) = subtitle_url
+            .map(str::trim)
+            .filter(|s| (s.starts_with("http://") || s.starts_with("https://")) && !s.chars().any(|c| c.is_control()))
+        {
+            args.push(format!("--sub-file={sub}"));
+        }
+        args.push("--".to_string());
+        args.push(clean_url);
+    } else if label == "VLC" {
+        args.push(format!("--meta-title={title}"));
+        if let Some(sec) = start_sec.filter(|s| *s > 3) {
+            args.push(format!("--start-time={sec}"));
+        }
+        if let Some(sub) = subtitle_url
+            .map(str::trim)
+            .filter(|s| (s.starts_with("http://") || s.starts_with("https://")) && !s.chars().any(|c| c.is_control()))
+        {
+            args.push(format!("--sub-file={sub}"));
+        }
+        args.push("--".to_string());
+        args.push(clean_url);
+    } else {
+        args.push(clean_url);
+    }
+
+    Ok(ExternalLaunchPlan::Player { label, bin, args })
+}
+
+#[cfg(windows)]
+fn open_url_with_windows_shell(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let open_verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let url_wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            open_verb.as_ptr(),
+            url_wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows ShellExecuteW failed to open URL (error code {code})"))
+    }
+}
+
+#[cfg(not(windows))]
+fn open_url_with_windows_shell(_url: &str) -> Result<(), String> {
+    Err("Windows shell launch is only supported on Windows".to_string())
+}
+
 #[tauri::command]
 fn open_in_external_player(
     app: AppHandle,
@@ -732,10 +835,6 @@ fn open_in_external_player(
     start_sec: Option<u64>,
     subtitle_url: Option<String>,
 ) -> Result<String, String> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return Err("Only http/https stream URLs can be launched".to_string());
-    }
     let state = read_state_from_disk();
     let custom_path = state.playback_prefs.custom_external_player_path.trim().to_string();
     let target = if !custom_path.is_empty() && PathBuf::from(&custom_path).is_file() {
@@ -756,39 +855,18 @@ fn open_in_external_player(
         None
     };
 
-    if let Some((label, bin)) = target {
-        let mut cmd = Command::new(&bin);
-        if label == "mpv" {
-            cmd.arg(format!("--force-media-title={title}"))
-                .arg("--hwdec=auto-safe")
-                .arg("--vo=gpu-next")
-                .arg("--gpu-api=d3d11");
-            if let Some(sec) = start_sec.filter(|s| *s > 3) {
-                cmd.arg(format!("--start=+{sec}"));
-            }
-            if let Some(sub) = subtitle_url.as_deref().filter(|s| s.starts_with("http")) {
-                cmd.arg(format!("--sub-file={sub}"));
-            }
-            cmd.arg(trimmed);
-        } else if label == "VLC" {
-            cmd.arg(trimmed).arg(format!("--meta-title={title}"));
-            if let Some(sec) = start_sec.filter(|s| *s > 3) {
-                cmd.arg(format!("--start-time={sec}"));
-            }
-            if let Some(sub) = subtitle_url.as_deref().filter(|s| s.starts_with("http")) {
-                cmd.arg(format!("--sub-file={sub}"));
-            }
-        } else {
-            cmd.arg(trimmed);
+    match build_external_launch_plan(&url, &title, start_sec, subtitle_url.as_deref(), target)? {
+        ExternalLaunchPlan::Player { label, bin, args } => {
+            Command::new(&bin)
+                .args(&args)
+                .spawn()
+                .map_err(|e| format!("Failed to launch {label}: {e}"))?;
+            Ok(label)
         }
-        cmd.spawn().map_err(|e| format!("Failed to launch {label}: {e}"))?;
-        Ok(label)
-    } else {
-        Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .spawn()
-            .map_err(|e| format!("Failed to open stream: {e}"))?;
-        Ok("Windows Default".to_string())
+        ExternalLaunchPlan::ShellOpen { url: clean_url } => {
+            open_url_with_windows_shell(&clean_url)?;
+            Ok("Windows Default".to_string())
+        }
     }
 }
 
@@ -859,13 +937,34 @@ async fn get_plugin_script(script_url: String, sha256: Option<String>) -> Result
 
 #[tauri::command]
 async fn plugin_fetch(
+    repo_id: String,
+    plugin_id: String,
     url: String,
     method: String,
     headers: HashMap<String, String>,
     body: Option<String>,
-    allowed_hosts: Vec<String>,
 ) -> Result<PluginFetchResponse, String> {
-    execute_plugin_fetch(url, method, headers, body, allowed_hosts).await
+    let state = read_state_from_disk();
+    if !state.plugins_enabled {
+        return Err("Plugins are disabled".to_string());
+    }
+    let repo = state
+        .plugin_repos
+        .iter()
+        .find(|r| r.id == repo_id)
+        .ok_or_else(|| "Unknown plugin repository".to_string())?;
+    if !repo.enabled || repo.accepted_at.is_none() {
+        return Err("Plugin repository is disabled or unconfirmed".to_string());
+    }
+    let plugin = repo
+        .plugins
+        .iter()
+        .find(|p| p.id == plugin_id)
+        .ok_or_else(|| "Unknown plugin".to_string())?;
+    if !plugin.enabled || plugin.auto_disabled {
+        return Err("Plugin is disabled".to_string());
+    }
+    execute_plugin_fetch(url, method, headers, body, plugin.hosts.clone()).await
 }
 
 #[tauri::command]
@@ -1024,4 +1123,72 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");
+}
+
+#[cfg(test)]
+mod external_player_tests {
+    use super::*;
+
+    #[test]
+    fn url_with_ampersand_never_uses_cmd_and_stays_single_argument() {
+        let injected = "https://example.com/a?x=1&calc.exe";
+
+        // 1. Fallback path (no external player found) must use ShellOpen, never cmd.exe
+        let shell_plan = build_external_launch_plan(injected, "Test", None, None, None)
+            .expect("valid https url");
+        assert_eq!(
+            shell_plan,
+            ExternalLaunchPlan::ShellOpen {
+                url: injected.to_string(),
+            }
+        );
+
+        // 2. mpv path passes "--" right before the URL as a single argument
+        let mpv_plan = build_external_launch_plan(
+            injected,
+            "Test",
+            Some(30),
+            None,
+            Some(("mpv".to_string(), r"C:\mpv\mpv.exe".to_string())),
+        )
+        .expect("valid mpv plan");
+        match mpv_plan {
+            ExternalLaunchPlan::Player { bin, args, .. } => {
+                assert_ne!(bin.to_lowercase(), "cmd");
+                assert_ne!(bin.to_lowercase(), "cmd.exe");
+                let len = args.len();
+                assert!(len >= 2);
+                assert_eq!(args[len - 2], "--");
+                assert_eq!(args[len - 1], injected);
+            }
+            _ => panic!("expected Player plan"),
+        }
+
+        // 3. VLC path passes "--" right before the URL as a single argument
+        let vlc_plan = build_external_launch_plan(
+            injected,
+            "Test",
+            Some(30),
+            None,
+            Some(("VLC".to_string(), r"C:\VLC\vlc.exe".to_string())),
+        )
+        .expect("valid vlc plan");
+        match vlc_plan {
+            ExternalLaunchPlan::Player { bin, args, .. } => {
+                assert_ne!(bin.to_lowercase(), "cmd");
+                let len = args.len();
+                assert!(len >= 2);
+                assert_eq!(args[len - 2], "--");
+                assert_eq!(args[len - 1], injected);
+            }
+            _ => panic!("expected Player plan"),
+        }
+    }
+
+    #[test]
+    fn rejects_non_http_and_control_char_urls() {
+        assert!(build_external_launch_plan("file:///C:/Windows/calc.exe", "T", None, None, None).is_err());
+        assert!(build_external_launch_plan("javascript:alert(1)", "T", None, None, None).is_err());
+        assert!(build_external_launch_plan("https://example.com/a\ncalc.exe", "T", None, None, None).is_err());
+    }
 }

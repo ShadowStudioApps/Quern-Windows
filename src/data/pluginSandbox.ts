@@ -6,6 +6,7 @@ const TOTAL_PLUGIN_BUDGET_MS = 8000;
 const MIN_REMAINING_BUDGET_MS = 1500;
 const MAX_FETCH_CALLS_PER_PLUGIN = 6;
 const MAX_STREAMS_PER_PLUGIN = 30;
+const SANDBOX_PAGE_URL = "/plugin-sandbox.html";
 
 export interface PluginStreamRequest {
   contractVersion: 1;
@@ -57,84 +58,38 @@ function isPublicHttps(raw: unknown): raw is string {
   }
 }
 
-async function runSinglePluginInWorker(
+function randomNonce(): string {
+  const arr = new Uint8Array(16);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function runSinglePluginInSandbox(
   repo: PluginRepository,
   plugin: PluginItem,
   scriptCode: string,
   request: PluginStreamRequest,
   timeoutMs: number
 ): Promise<StreamSource[]> {
-  const workerSource = `
-    // Disable direct network APIs inside the plugin sandbox; only quernFetch bridge is permitted
-    self.fetch = undefined;
-    self.XMLHttpRequest = undefined;
-    self.WebSocket = undefined;
-    self.EventSource = undefined;
-    self.importScripts = undefined;
-
-    let _fetchCounter = 0;
-    const _pending = new Map();
-
-    self.quernLog = function() {};
-    self.quernFetch = function(url, options) {
-      const id = ++_fetchCounter;
-      return new Promise((resolve, reject) => {
-        _pending.set(id, { resolve, reject });
-        self.postMessage({
-          type: "fetch",
-          id,
-          url: String(url || ""),
-          method: (options && options.method) ? String(options.method) : "GET",
-          headers: (options && options.headers && typeof options.headers === "object") ? options.headers : {},
-          body: (options && options.body != null) ? String(options.body) : null
-        });
-      });
-    };
-
-    self.onmessage = async function(ev) {
-      const msg = ev.data || {};
-      if (msg.type === "fetch_res") {
-        const p = _pending.get(msg.id);
-        if (!p) return;
-        _pending.delete(msg.id);
-        if (msg.error) p.reject(new Error(msg.error));
-        else p.resolve(msg.response);
-        return;
-      }
-      if (msg.type === "run") {
-        try {
-          ${scriptCode}
-          const fn = (typeof getStreams === "function")
-            ? getStreams
-            : (self.quernPlugin && typeof self.quernPlugin.getStreams === "function" ? self.quernPlugin.getStreams : null);
-          if (!fn) {
-            self.postMessage({ type: "done", error: "Plugin does not define getStreams(request)" });
-            return;
-          }
-          const out = await fn(msg.request);
-          self.postMessage({ type: "done", result: out });
-        } catch (err) {
-          self.postMessage({ type: "done", error: String(err && err.message ? err.message : err) });
-        }
-      }
-    };
-  `;
-
-  const blob = new Blob([workerSource], { type: "application/javascript" });
-  const workerUrl = URL.createObjectURL(blob);
-  const worker = new Worker(workerUrl);
+  const nonce = randomNonce();
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.style.display = "none";
+  iframe.setAttribute("aria-hidden", "true");
+  iframe.src = SANDBOX_PAGE_URL;
 
   return new Promise<StreamSource[]>((resolve, reject) => {
     let settled = false;
+    let started = false;
     let fetchCalls = 0;
 
     const cleanup = () => {
+      window.removeEventListener("message", onMessage);
       try {
-        worker.terminate();
+        iframe.remove();
       } catch {
         // ignore
       }
-      URL.revokeObjectURL(workerUrl);
     };
 
     const timer = window.setTimeout(() => {
@@ -144,42 +99,56 @@ async function runSinglePluginInWorker(
       reject(new Error("Plugin timed out"));
     }, timeoutMs);
 
-    worker.onerror = (e) => {
+    const onMessage = (ev: MessageEvent) => {
       if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      cleanup();
-      reject(new Error(e.message || "Plugin worker error"));
-    };
+      if (ev.source !== iframe.contentWindow) return;
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
 
-    worker.onmessage = (ev) => {
-      if (settled) return;
-      const msg = ev.data || {};
+      // Initial handshake from the static sandbox page: send per-run nonce + plugin code once
+      if (msg.type === "quern_sandbox_ready" && !started) {
+        started = true;
+        iframe.contentWindow?.postMessage(
+          { type: "start", nonce, scriptCode, request },
+          "*"
+        );
+        return;
+      }
+
+      if (msg.nonce !== nonce) return;
+
       if (msg.type === "fetch") {
         fetchCalls += 1;
         if (fetchCalls > MAX_FETCH_CALLS_PER_PLUGIN) {
-          worker.postMessage({
-            type: "fetch_res",
-            id: msg.id,
-            error: "Exceeded max 6 quernFetch calls per invocation",
-          });
+          iframe.contentWindow?.postMessage(
+            { nonce, type: "fetch_res", id: msg.id, error: "Exceeded max 6 quernFetch calls per invocation" },
+            "*"
+          );
           return;
         }
+        // Rust plugin_fetch looks up declared hosts from stored validated state using repo.id + plugin.id
         void pluginFetch(
-          msg.url,
-          msg.method || "GET",
-          msg.headers || {},
-          msg.body ?? null,
-          plugin.hosts
+          repo.id,
+          plugin.id,
+          String(msg.url || ""),
+          String(msg.method || "GET"),
+          msg.headers && typeof msg.headers === "object" ? msg.headers : {},
+          msg.body != null ? String(msg.body) : null
         )
           .then((response) => {
             if (!settled) {
-              worker.postMessage({ type: "fetch_res", id: msg.id, response });
+              iframe.contentWindow?.postMessage(
+                { nonce, type: "fetch_res", id: msg.id, response },
+                "*"
+              );
             }
           })
           .catch((err) => {
             if (!settled) {
-              worker.postMessage({ type: "fetch_res", id: msg.id, error: String(err) });
+              iframe.contentWindow?.postMessage(
+                { nonce, type: "fetch_res", id: msg.id, error: String(err) },
+                "*"
+              );
             }
           });
         return;
@@ -197,7 +166,8 @@ async function runSinglePluginInWorker(
         const sanitized: StreamSource[] = [];
         for (const s of rawStreams.slice(0, MAX_STREAMS_PER_PLUGIN)) {
           if (!s || typeof s !== "object" || !isPublicHttps(s.url)) continue;
-          const title = typeof s.title === "string" && s.title.trim() ? s.title.trim().slice(0, 180) : plugin.name;
+          const title =
+            typeof s.title === "string" && s.title.trim() ? s.title.trim().slice(0, 180) : plugin.name;
           sanitized.push({
             addonId: `plugin:${repo.id}/${plugin.id}`,
             addonName: plugin.name,
@@ -215,7 +185,8 @@ async function runSinglePluginInWorker(
       }
     };
 
-    worker.postMessage({ type: "run", request });
+    window.addEventListener("message", onMessage);
+    document.body.appendChild(iframe);
   });
 }
 
@@ -248,7 +219,7 @@ export async function runPluginsForMedia(
 
     try {
       const code = await getPluginScript(plugin.scriptUrl, plugin.sha256);
-      const found = await runSinglePluginInWorker(repo, plugin, code, request, timeout);
+      const found = await runSinglePluginInSandbox(repo, plugin, code, request, timeout);
       streams.push(...found);
       succeededPluginKeys.push(key);
     } catch {

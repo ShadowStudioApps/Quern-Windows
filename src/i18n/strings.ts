@@ -191,6 +191,19 @@ export interface QuernStrings {
   backupImportBtn: string;
   playbackInfoBtn: string;
   switchingSourceToast: string;
+  enterFullscreen: string;
+  exitFullscreen: string;
+  signOutConfirmTitle: string;
+  signOutConfirmBody: string;
+  signOutSaveFailedBody: string;
+  signOutAnywayBtn: string;
+  deleteAccountBtn: string;
+  deleteAccountStep1Title: string;
+  deleteAccountStep1Body: string;
+  deleteAccountStep2Title: string;
+  deleteAccountStep2Body: string;
+  deleteAccountContinueBtn: string;
+  deleteAccountConfirmBtn: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -403,6 +416,23 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     backupImportBtn: "Import JSON Backup",
     playbackInfoBtn: "Info",
     switchingSourceToast: "Switching to next source…",
+    enterFullscreen: "Full screen",
+    exitFullscreen: "Exit full screen",
+    signOutConfirmTitle: "Sign out of Quern?",
+    signOutConfirmBody:
+      "Pending changes will be synced first, then local account data on this PC will be cleared.",
+    signOutSaveFailedBody:
+      "Could not save pending changes to the server (offline or sync conflict). You can cancel or sign out anyway and lose unsynced edits on this PC.",
+    signOutAnywayBtn: "Sign out anyway",
+    deleteAccountBtn: "Delete Account",
+    deleteAccountStep1Title: "Delete your Quern account?",
+    deleteAccountStep1Body:
+      "This permanently removes your account and all synced data (addons, profiles, collections, favorites, progress and plugins) from the server.",
+    deleteAccountStep2Title: "Final confirmation",
+    deleteAccountStep2Body:
+      "This action cannot be undone. Are you sure you want to permanently delete your Quern account and clear local data?",
+    deleteAccountContinueBtn: "Continue",
+    deleteAccountConfirmBtn: "Delete Permanently",
   },
   ar: {
     brand: "QUERN",
@@ -613,5 +643,22 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     backupImportBtn: "استيراد نسخة احتياطية JSON",
     playbackInfoBtn: "معلومات",
     switchingSourceToast: "جاري التبديل للمصدر التالي…",
+    enterFullscreen: "ملء الشاشة",
+    exitFullscreen: "إنهاء ملء الشاشة",
+    signOutConfirmTitle: "تسجيل الخروج من Quern؟",
+    signOutConfirmBody:
+      "ستُزامَن التعديلات المعلّقة أولاً ثم تُمسح بيانات الحساب المحلية من هذا الجهاز.",
+    signOutSaveFailedBody:
+      "تعذّر حفظ التعديلات المعلّقة على الخادم (انقطاع الاتصال أو تعارض مزامنة). يمكنك الإلغاء أو تسجيل الخروج على أي حال وفقدان التعديلات غير المتزامنة.",
+    signOutAnywayBtn: "تسجيل الخروج على أي حال",
+    deleteAccountBtn: "حذف الحساب",
+    deleteAccountStep1Title: "حذف حسابك في Quern؟",
+    deleteAccountStep1Body:
+      "سيؤدي هذا إلى حذف حسابك وجميع البيانات المتزامنة نهائياً من الخادم (الإضافات، البروفايلات، المجموعات، المفضلة، سجل المشاهدة والـ Plugins).",
+    deleteAccountStep2Title: "تأكيد نهائي",
+    deleteAccountStep2Body:
+      "لا يمكن التراجع عن هذا الإجراء. هل أنت متأكد من حذف حسابك نهائياً ومسح البيانات المحلية؟",
+    deleteAccountContinueBtn: "متابعة",
+    deleteAccountConfirmBtn: "حذف نهائي",
   },
 };
