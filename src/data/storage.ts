@@ -460,3 +460,123 @@ export async function openInExternalPlayer(
     subtitleUrl: subtitleUrl ?? null,
   });
 }
+
+// --- TMDB (Rust-only key + DPAPI user key + Details enrichment) ---
+
+export interface TmdbPublicStatus {
+  hasUserKey: boolean;
+  hasSyncedKey: boolean;
+  hasBuiltInKey: boolean;
+  language: string;
+}
+
+export interface TmdbCastMember {
+  name: string;
+  personId: number;
+  photoUrl: string | null;
+}
+
+export interface TmdbDetailEnrichment {
+  logoUrl: string | null;
+  cast: TmdbCastMember[];
+}
+
+export async function tmdbGetStatus(): Promise<TmdbPublicStatus> {
+  if (!isTauriRuntime()) {
+    return { hasUserKey: false, hasSyncedKey: false, hasBuiltInKey: false, language: "en-US" };
+  }
+  return invoke<TmdbPublicStatus>("tmdb_get_status");
+}
+
+export async function tmdbSaveUserConfig(
+  apiKey: string,
+  language: string
+): Promise<TmdbPublicStatus> {
+  return invoke<TmdbPublicStatus>("tmdb_save_user_config", { apiKey, language });
+}
+
+export async function tmdbTestConnection(apiKey: string): Promise<string> {
+  return invoke<string>("tmdb_test_connection", { apiKey });
+}
+
+export async function tmdbGetDetailEnrichment(
+  mediaType: string,
+  id: string,
+  language?: string
+): Promise<TmdbDetailEnrichment> {
+  if (!isTauriRuntime()) return { logoUrl: null, cast: [] };
+  try {
+    return await invoke<TmdbDetailEnrichment>("tmdb_get_detail_enrichment", {
+      mediaType,
+      id,
+      language: language ?? null,
+    });
+  } catch {
+    return { logoUrl: null, cast: [] };
+  }
+}
+
+// --- Trakt (PC-only DPAPI auth + Device Code + silent scrobble) ---
+
+export interface TraktPublicStatus {
+  isAuthenticated: boolean;
+  username: string | null;
+  hasClientId: boolean;
+  hasClientSecret: boolean;
+}
+
+export interface TraktDeviceCode {
+  deviceCode: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface TraktPollResult {
+  status: "pending" | "authorized" | "slow_down" | "expired" | "denied";
+  auth: TraktPublicStatus;
+}
+
+export async function traktGetStatus(): Promise<TraktPublicStatus> {
+  if (!isTauriRuntime()) {
+    return { isAuthenticated: false, username: null, hasClientId: false, hasClientSecret: false };
+  }
+  return invoke<TraktPublicStatus>("trakt_get_status");
+}
+
+export async function traktSaveCredentials(
+  clientId: string,
+  clientSecret: string
+): Promise<TraktPublicStatus> {
+  return invoke<TraktPublicStatus>("trakt_save_credentials", { clientId, clientSecret });
+}
+
+export async function traktRequestDeviceCode(
+  clientId: string,
+  clientSecret: string
+): Promise<TraktDeviceCode> {
+  return invoke<TraktDeviceCode>("trakt_request_device_code", { clientId, clientSecret });
+}
+
+export async function traktPollDeviceToken(deviceCode: string): Promise<TraktPollResult> {
+  return invoke<TraktPollResult>("trakt_poll_device_token", { deviceCode });
+}
+
+export async function traktDisconnect(): Promise<TraktPublicStatus> {
+  return invoke<TraktPublicStatus>("trakt_disconnect");
+}
+
+export async function traktScrobble(
+  action: "start" | "pause" | "stop",
+  mediaType: string,
+  contentId: string,
+  progressPercent: number
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("trakt_scrobble", { action, mediaType, contentId, progressPercent });
+  } catch {
+    // Silent by design: never interrupt playback
+  }
+}

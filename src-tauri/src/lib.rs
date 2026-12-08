@@ -6,6 +6,8 @@ mod pin;
 mod plugins;
 mod stability;
 mod sync;
+mod tmdb;
+mod trakt;
 
 use account::{load_session, sign_in_email_password, PublicAccountState, SUPABASE_URL};
 use sync::{
@@ -1327,6 +1329,99 @@ async fn import_state_backup(json: String) -> Result<DesktopState, String> {
     Ok(parsed)
 }
 
+// --- TMDB (Rust-only key + DPAPI user key + Details enrichment) ---
+
+#[tauri::command]
+fn tmdb_get_status() -> tmdb::TmdbPublicStatus {
+    tmdb::get_public_status(&state_dir())
+}
+
+#[tauri::command]
+fn tmdb_save_user_config(api_key: String, language: String) -> Result<tmdb::TmdbPublicStatus, String> {
+    let dir = state_dir();
+    tmdb::save_user_tmdb_config(&dir, &api_key, &language)?;
+    Ok(tmdb::get_public_status(&dir))
+}
+
+#[tauri::command]
+async fn tmdb_test_connection(api_key: String) -> Result<String, String> {
+    let client = http_client();
+    tmdb::test_tmdb_connection(&client, &api_key).await
+}
+
+#[tauri::command]
+async fn tmdb_get_detail_enrichment(
+    media_type: String,
+    id: String,
+    language: Option<String>,
+) -> tmdb::TmdbDetailEnrichment {
+    let client = http_client();
+    let dir = state_dir();
+    tmdb::fetch_detail_enrichment(&client, &dir, &media_type, &id, language.as_deref()).await
+}
+
+// --- Trakt (PC-only DPAPI auth + Device Code + silent scrobble) ---
+
+#[tauri::command]
+fn trakt_get_status() -> trakt::TraktPublicStatus {
+    trakt::get_public_status(&state_dir())
+}
+
+#[tauri::command]
+fn trakt_save_credentials(
+    client_id: String,
+    client_secret: String,
+) -> Result<trakt::TraktPublicStatus, String> {
+    trakt::save_client_credentials(&state_dir(), &client_id, &client_secret)
+}
+
+#[tauri::command]
+async fn trakt_request_device_code(
+    client_id: String,
+    client_secret: String,
+) -> Result<trakt::TraktDeviceCode, String> {
+    let client = http_client();
+    trakt::request_device_code_from(
+        trakt::TRAKT_BASE_URL,
+        &client,
+        &state_dir(),
+        &client_id,
+        &client_secret,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn trakt_poll_device_token(device_code: String) -> Result<trakt::TraktPollResult, String> {
+    let client = http_client();
+    trakt::poll_device_token_from(trakt::TRAKT_BASE_URL, &client, &state_dir(), &device_code).await
+}
+
+#[tauri::command]
+fn trakt_disconnect() -> Result<trakt::TraktPublicStatus, String> {
+    trakt::disconnect_local(&state_dir())
+}
+
+#[tauri::command]
+async fn trakt_scrobble(
+    action: String,
+    media_type: String,
+    content_id: String,
+    progress_percent: f32,
+) {
+    let client = http_client();
+    trakt::scrobble_silent(
+        trakt::TRAKT_BASE_URL,
+        &client,
+        &state_dir(),
+        &action,
+        &media_type,
+        &content_id,
+        progress_percent,
+    )
+    .await;
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
@@ -1396,7 +1491,17 @@ pub fn run() {
             consume_crash_recovery,
             build_diagnostic_report,
             export_state_backup,
-            import_state_backup
+            import_state_backup,
+            tmdb_get_status,
+            tmdb_save_user_config,
+            tmdb_test_connection,
+            tmdb_get_detail_enrichment,
+            trakt_get_status,
+            trakt_save_credentials,
+            trakt_request_device_code,
+            trakt_poll_device_token,
+            trakt_disconnect,
+            trakt_scrobble
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");

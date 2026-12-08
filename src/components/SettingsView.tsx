@@ -52,6 +52,17 @@ import {
   recordProgressDeletions,
   refreshAllAddons,
   refreshPluginRepos,
+  tmdbGetStatus,
+  TmdbPublicStatus,
+  tmdbSaveUserConfig,
+  tmdbTestConnection,
+  TraktDeviceCode,
+  traktDisconnect,
+  traktGetStatus,
+  traktPollDeviceToken,
+  TraktPublicStatus,
+  traktRequestDeviceCode,
+  traktSaveCredentials,
 } from "../data/storage";
 import { QuernStrings } from "../i18n/strings";
 import {
@@ -202,6 +213,94 @@ export function SettingsView({
   // Collections form
   const [newColName, setNewColName] = useState("");
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
+
+  // TMDB & Trakt Integrations (Step 6 — DPAPI local storage, PC-only Trakt)
+  const [tmdbStatus, setTmdbStatus] = useState<TmdbPublicStatus>({
+    hasUserKey: false,
+    hasSyncedKey: false,
+    hasBuiltInKey: false,
+    language: "en-US",
+  });
+  const [tmdbKeyDraft, setTmdbKeyDraft] = useState("");
+  const [tmdbLangDraft, setTmdbLangDraft] = useState("en-US");
+  const [tmdbBusy, setTmdbBusy] = useState(false);
+  const [tmdbMsg, setTmdbMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [traktStatus, setTraktStatus] = useState<TraktPublicStatus>({
+    isAuthenticated: false,
+    username: null,
+    hasClientId: false,
+    hasClientSecret: false,
+  });
+  const [traktClientId, setTraktClientId] = useState("");
+  const [traktClientSecret, setTraktClientSecret] = useState("");
+  const [traktDevice, setTraktDevice] = useState<TraktDeviceCode | null>(null);
+  const [traktExpiresAt, setTraktExpiresAt] = useState<number>(0);
+  const [traktBusy, setTraktBusy] = useState(false);
+  const [traktMsg, setTraktMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    void tmdbGetStatus()
+      .then((s) => {
+        setTmdbStatus(s);
+        setTmdbLangDraft(s.language || "en-US");
+      })
+      .catch(() => {});
+    void traktGetStatus()
+      .then((s) => setTraktStatus(s))
+      .catch(() => {});
+  }, [section]);
+
+  // Poll Trakt device token at Trakt's returned interval until authorized / expired / cancelled
+  useEffect(() => {
+    if (!traktDevice) return;
+    let cancelled = false;
+    let currentIntervalMs = Math.max(1, traktDevice.interval) * 1000;
+    let timerId: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (Date.now() >= traktExpiresAt) {
+        setTraktDevice(null);
+        setTraktMsg({ ok: false, text: "Trakt device code expired. Please try again." });
+        return;
+      }
+      timerId = window.setTimeout(() => {
+        void traktPollDeviceToken(traktDevice.deviceCode)
+          .then((res) => {
+            if (cancelled) return;
+            if (res.status === "authorized") {
+              setTraktStatus(res.auth);
+              setTraktDevice(null);
+              setTraktMsg({
+                ok: true,
+                text: `Connected to Trakt${res.auth.username ? ` as @${res.auth.username}` : ""}`,
+              });
+            } else if (res.status === "expired" || res.status === "denied") {
+              setTraktDevice(null);
+              setTraktMsg({
+                ok: false,
+                text: res.status === "denied" ? "Trakt authorization was denied." : "Trakt device code expired.",
+              });
+            } else if (res.status === "slow_down") {
+              currentIntervalMs += 5000;
+              scheduleNext();
+            } else {
+              scheduleNext();
+            }
+          })
+          .catch(() => {
+            if (!cancelled) scheduleNext();
+          });
+      }, currentIntervalMs);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [traktDevice, traktExpiresAt]);
 
   useEffect(() => {
     setSection(initialSection);
@@ -1904,25 +2003,247 @@ export function SettingsView({
             </div>
           )}
 
-          {/* 7. INTEGRATIONS */}
+          {/* 7. INTEGRATIONS (TMDB + Trakt PC-only) */}
           {section === "integrations" && (
-            <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <h2 className="q-serif-title" style={{ fontSize: 20 }}>
-                {strings.secIntegrations}
-              </h2>
-              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.65, color: "var(--q-text-muted)" }}>
-                {strings.syncIsolationNote}
-              </p>
-              <div style={{ fontSize: 13, color: "#cbd5e1", lineHeight: 1.7 }}>
-                • Synced Stremio Addons: <strong>{state.addons.length}</strong>
-                <br />
-                • Synced Plugin Repositories: <strong>{state.pluginRepos.length}</strong>
-                <br />
-                • Synced Collections: <strong>{state.collections.length}</strong>
-                <br />
-                • Detected External Player: <strong>{runtime.detectedExternalPlayer ?? "None"}</strong>
-              </div>
-            </section>
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              {/* TMDB Card */}
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                  <h2 className="q-serif-title" style={{ fontSize: 20, margin: 0 }}>
+                    TMDB
+                  </h2>
+                  <span className="q-badge-plugin">
+                    {tmdbStatus.hasUserKey
+                      ? "User Key (DPAPI)"
+                      : tmdbStatus.hasSyncedKey
+                        ? "Synced Key (Read-only)"
+                        : tmdbStatus.hasBuiltInKey
+                          ? "Built-in Key (Images & Cast)"
+                          : "Not Configured"}
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: "var(--q-text-muted)" }}>
+                  Optional personal TMDB v3 API key or v4 Read Access Token (stored locally with Windows DPAPI). Overrides the built-in key for logos and cast photos.
+                </p>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <input
+                    className="q-input"
+                    type="password"
+                    style={{ flex: 1, minWidth: 240 }}
+                    value={tmdbKeyDraft}
+                    onChange={(e) => setTmdbKeyDraft(e.target.value)}
+                    placeholder={tmdbStatus.hasUserKey ? "Enter new key to replace saved key…" : "TMDB API Key or Bearer Token"}
+                  />
+                  <select
+                    className="q-input"
+                    style={{ width: 130 }}
+                    value={tmdbLangDraft}
+                    onChange={(e) => setTmdbLangDraft(e.target.value)}
+                  >
+                    <option value="en-US" style={{ background: "#0b0d14", color: "#fff" }}>en-US</option>
+                    <option value="ar-SA" style={{ background: "#0b0d14", color: "#fff" }}>ar-SA</option>
+                  </select>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    className="q-btn primary"
+                    disabled={tmdbBusy || !tmdbKeyDraft.trim()}
+                    onClick={() => {
+                      setTmdbBusy(true);
+                      setTmdbMsg(null);
+                      void tmdbSaveUserConfig(tmdbKeyDraft.trim(), tmdbLangDraft)
+                        .then((s) => {
+                          setTmdbStatus(s);
+                          setTmdbKeyDraft("");
+                          setTmdbMsg({ ok: true, text: "TMDB user key saved (DPAPI)." });
+                        })
+                        .catch((e) => setTmdbMsg({ ok: false, text: String(e) }))
+                        .finally(() => setTmdbBusy(false));
+                    }}
+                  >
+                    Save Key
+                  </button>
+                  <button
+                    className="q-btn"
+                    disabled={tmdbBusy || !tmdbKeyDraft.trim()}
+                    onClick={() => {
+                      setTmdbBusy(true);
+                      setTmdbMsg(null);
+                      void tmdbTestConnection(tmdbKeyDraft.trim())
+                        .then((msg) => setTmdbMsg({ ok: true, text: msg }))
+                        .catch((e) => setTmdbMsg({ ok: false, text: String(e) }))
+                        .finally(() => setTmdbBusy(false));
+                    }}
+                  >
+                    Test Connection
+                  </button>
+                  {tmdbStatus.hasUserKey && (
+                    <button
+                      className="q-btn danger"
+                      disabled={tmdbBusy}
+                      onClick={() => {
+                        setTmdbBusy(true);
+                        setTmdbMsg(null);
+                        void tmdbSaveUserConfig("", tmdbLangDraft)
+                          .then((s) => {
+                            setTmdbStatus(s);
+                            setTmdbMsg({ ok: true, text: "Local TMDB user key cleared." });
+                          })
+                          .catch((e) => setTmdbMsg({ ok: false, text: String(e) }))
+                          .finally(() => setTmdbBusy(false));
+                      }}
+                    >
+                      Clear Local Key
+                    </button>
+                  )}
+                </div>
+                {tmdbMsg && (
+                  <div style={{ fontSize: 12.5, color: tmdbMsg.ok ? "#86efac" : "#fca5a5" }}>
+                    {tmdbMsg.text}
+                  </div>
+                )}
+              </section>
+
+              {/* Trakt Card (PC-only) */}
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                  <h2 className="q-serif-title" style={{ fontSize: 20, margin: 0 }}>
+                    Trakt (PC-only)
+                  </h2>
+                  <span className="q-badge-plugin">
+                    {traktStatus.isAuthenticated
+                      ? `Connected${traktStatus.username ? ` · @${traktStatus.username}` : ""}`
+                      : "Not Connected"}
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: "var(--q-text-muted)" }}>
+                  Scrobbles playback start, pause, and stop (marks watched at ≥ 80%). Tokens are stored locally with Windows DPAPI and never synced.
+                </p>
+
+                {!traktStatus.isAuthenticated ? (
+                  <>
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      <input
+                        className="q-input"
+                        style={{ flex: 1, minWidth: 220 }}
+                        value={traktClientId}
+                        onChange={(e) => setTraktClientId(e.target.value)}
+                        placeholder={traktStatus.hasClientId ? "Client ID saved (enter to replace)" : "Trakt Client ID"}
+                      />
+                      <input
+                        className="q-input"
+                        type="password"
+                        style={{ flex: 1, minWidth: 220 }}
+                        value={traktClientSecret}
+                        onChange={(e) => setTraktClientSecret(e.target.value)}
+                        placeholder={traktStatus.hasClientSecret ? "Client Secret saved (enter to replace)" : "Trakt Client Secret"}
+                      />
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        className="q-btn primary"
+                        disabled={traktBusy || !traktClientId.trim() || !traktClientSecret.trim()}
+                        onClick={() => {
+                          setTraktBusy(true);
+                          setTraktMsg(null);
+                          void traktSaveCredentials(traktClientId.trim(), traktClientSecret.trim())
+                            .then(() => traktRequestDeviceCode(traktClientId.trim(), traktClientSecret.trim()))
+                            .then((dc) => {
+                              setTraktDevice(dc);
+                              setTraktExpiresAt(Date.now() + dc.expiresIn * 1000);
+                            })
+                            .catch((e) => setTraktMsg({ ok: false, text: String(e) }))
+                            .finally(() => setTraktBusy(false));
+                        }}
+                      >
+                        Connect Trakt
+                      </button>
+                    </div>
+                    {traktDevice && (
+                      <div
+                        style={{
+                          padding: "14px 16px",
+                          borderRadius: 14,
+                          background: "rgba(255,255,255,0.05)",
+                          border: "1px solid var(--q-focus-ring)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ fontSize: 13, color: "var(--q-text-muted)" }}>
+                          Visit <strong>{traktDevice.verificationUrl}</strong> and enter this code:
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 28,
+                            fontWeight: 800,
+                            letterSpacing: "0.14em",
+                            color: "#fff",
+                            fontFamily: "monospace",
+                          }}
+                        >
+                          {traktDevice.userCode}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                          <span style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                            Waiting for authorization… (polling every {traktDevice.interval}s)
+                          </span>
+                          <button
+                            className="q-btn"
+                            style={{ padding: "4px 10px", fontSize: 12 }}
+                            onClick={() => setTraktDevice(null)}
+                          >
+                            {strings.cancelBtn}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div>
+                    <button
+                      className="q-btn danger"
+                      disabled={traktBusy}
+                      onClick={() => {
+                        setTraktBusy(true);
+                        void traktDisconnect()
+                          .then((s) => {
+                            setTraktStatus(s);
+                            setTraktMsg({ ok: true, text: "Disconnected from Trakt." });
+                          })
+                          .catch((e) => setTraktMsg({ ok: false, text: String(e) }))
+                          .finally(() => setTraktBusy(false));
+                      }}
+                    >
+                      Disconnect Trakt
+                    </button>
+                  </div>
+                )}
+
+                {traktMsg && (
+                  <div style={{ fontSize: 12.5, color: traktMsg.ok ? "#86efac" : "#fca5a5" }}>
+                    {traktMsg.text}
+                  </div>
+                )}
+              </section>
+
+              {/* Sync Summary */}
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: "var(--q-text-muted)" }}>
+                  {strings.syncIsolationNote}
+                </p>
+                <div style={{ fontSize: 13, color: "#cbd5e1", lineHeight: 1.7 }}>
+                  • Synced Stremio Addons: <strong>{state.addons.length}</strong>
+                  <br />
+                  • Synced Plugin Repositories: <strong>{state.pluginRepos.length}</strong>
+                  <br />
+                  • Synced Collections: <strong>{state.collections.length}</strong>
+                  <br />
+                  • Detected External Player: <strong>{runtime.detectedExternalPlayer ?? "None"}</strong>
+                </div>
+              </section>
+            </div>
           )}
 
           {/* 8. ADVANCED */}

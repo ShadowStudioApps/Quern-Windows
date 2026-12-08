@@ -116,6 +116,20 @@ fn dpapi_unprotect(_ciphertext: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
+/// Encrypts a UTF-8 string using Windows DPAPI (`dpapi-v1.<base64url>`), matching account session storage.
+pub(crate) fn dpapi_protect_string(plain: &str) -> Result<String, String> {
+    let protected = dpapi_protect(plain.as_bytes())?;
+    Ok(format!("{DPAPI_PREFIX}{}", b64url_encode(&protected)))
+}
+
+/// Decrypts a `dpapi-v1.<base64url>` string using Windows DPAPI.
+pub(crate) fn dpapi_unprotect_string(stored: &str) -> Option<String> {
+    let encoded = stored.trim().strip_prefix(DPAPI_PREFIX)?;
+    let protected = b64url_decode(encoded).ok()?;
+    let plain_bytes = dpapi_unprotect(&protected)?;
+    String::from_utf8(plain_bytes).ok()
+}
+
 fn session_file_path(config_dir: &PathBuf) -> PathBuf {
     config_dir.join("account_session.json")
 }

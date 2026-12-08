@@ -8,7 +8,13 @@ import {
   parseRuntimeMinutes,
   pickBestPlayableStream,
 } from "../data/sourceStreamGuard";
-import { getMediaDetail, getMediaStreams, openInExternalPlayer } from "../data/storage";
+import {
+  getMediaDetail,
+  getMediaStreams,
+  openInExternalPlayer,
+  TmdbDetailEnrichment,
+  tmdbGetDetailEnrichment,
+} from "../data/storage";
 import { QuernStrings } from "../i18n/strings";
 import {
   EpisodeItem,
@@ -72,6 +78,8 @@ export function DetailView({
   const [loadingStreams, setLoadingStreams] = useState(true);
   const [loadingPlugins, setLoadingPlugins] = useState(false);
   const [externalMsg, setExternalMsg] = useState<string | null>(null);
+  const [tmdbEnrich, setTmdbEnrich] = useState<TmdbDetailEnrichment>({ logoUrl: null, cast: [] });
+  const [logoImgFailed, setLogoImgFailed] = useState(false);
 
   const memoryEntry = useMemo(
     () => sourceMemory.find((m) => m.key === `${item.mediaType}:${item.id}`) ?? null,
@@ -130,6 +138,22 @@ export function DetailView({
 
     return () => {
       active = false;
+    };
+  }, [item.id, item.mediaType]);
+
+  // Post-first-paint TMDB enrichment (cast w185 photos + transparent logo when addon has none)
+  useEffect(() => {
+    let active = true;
+    setTmdbEnrich({ logoUrl: null, cast: [] });
+    setLogoImgFailed(false);
+    const timer = window.setTimeout(() => {
+      void tmdbGetDetailEnrichment(item.mediaType, item.id).then((res) => {
+        if (active) setTmdbEnrich(res);
+      });
+    }, 60);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
     };
   }, [item.id, item.mediaType]);
 
@@ -231,6 +255,20 @@ export function DetailView({
   const displayYear = detail?.year ?? item.year;
   const displayRating = detail?.rating ?? item.rating;
   const displayGenres = detail?.genres?.length ? detail.genres : item.genres;
+  const displayLogo = (!logoImgFailed && (detail?.logoUrl || item.logoUrl || tmdbEnrich.logoUrl)) || null;
+  const enrichedCast = useMemo(() => {
+    const addonNames = detail?.cast ?? [];
+    if (addonNames.length === 0) return tmdbEnrich.cast;
+    const byNorm = new Map(tmdbEnrich.cast.map((c) => [c.name.trim().toLowerCase(), c]));
+    return addonNames.slice(0, 12).map((name) => {
+      const match = byNorm.get(name.trim().toLowerCase());
+      return {
+        name,
+        personId: match?.personId ?? 0,
+        photoUrl: match?.photoUrl ?? null,
+      };
+    });
+  }, [detail?.cast, tmdbEnrich.cast]);
   const expectedRuntimeMinutes = parseRuntimeMinutes(detail?.runtime);
 
   // Merge addon + plugin streams and apply v1.12.0 SourceStreamGuard
@@ -364,9 +402,25 @@ export function DetailView({
             gap: 12,
           }}
         >
-          <h1 className="q-serif-title" style={{ fontSize: 34 }}>
-            {displayTitle}
-          </h1>
+          {displayLogo ? (
+            <img
+              src={displayLogo}
+              alt={displayTitle}
+              onError={() => setLogoImgFailed(true)}
+              style={{
+                maxWidth: 360,
+                maxHeight: 96,
+                width: "auto",
+                height: "auto",
+                objectFit: "contain",
+                objectPosition: "left center",
+              }}
+            />
+          ) : (
+            <h1 className="q-serif-title" style={{ fontSize: 34 }}>
+              {displayTitle}
+            </h1>
+          )}
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 13, color: "#cbd5e1" }}>
             {displayYear && <span>{displayYear}</span>}
             {displayRating && <span>★ {displayRating}</span>}
@@ -485,6 +539,86 @@ export function DetailView({
                     </div>
                   </div>
                 </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Cast with TMDB w185 photos */}
+      {enrichedCast.length > 0 && (
+        <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <h2 className="q-serif-title" style={{ fontSize: 20 }}>
+            {strings.castLabel}
+          </h2>
+          <div style={{ display: "flex", gap: 14, overflowX: "auto", paddingBottom: 6 }}>
+            {enrichedCast.map((person) => {
+              const initials = person.name
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((w) => w[0]?.toUpperCase() ?? "")
+                .join("");
+              return (
+                <div
+                  key={`${person.personId}_${person.name}`}
+                  style={{
+                    width: 84,
+                    flexShrink: 0,
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: 6,
+                    textAlign: "center",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 68,
+                      height: 68,
+                      borderRadius: "50%",
+                      overflow: "hidden",
+                      border: "1.5px solid var(--q-border-strong)",
+                      background: "rgba(255,255,255,0.06)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: 18,
+                      fontWeight: 700,
+                      color: "#cbd5e1",
+                    }}
+                  >
+                    {person.photoUrl ? (
+                      <img
+                        src={person.photoUrl}
+                        alt={person.name}
+                        loading="lazy"
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          display: "block",
+                        }}
+                      />
+                    ) : (
+                      <span>{initials || "?"}</span>
+                    )}
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 11.5,
+                      lineHeight: 1.25,
+                      color: "#e2e8f0",
+                      maxWidth: 84,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      display: "-webkit-box",
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: "vertical",
+                    }}
+                  >
+                    {person.name}
+                  </span>
+                </div>
               );
             })}
           </div>

@@ -40,6 +40,7 @@ import {
   openInExternalPlayer,
   parseLocalSubtitle,
   recordLocalMetric,
+  traktScrobble,
 } from "../data/storage";
 import { QuernStrings } from "../i18n/strings";
 import {
@@ -149,6 +150,17 @@ export function VideoPlayerModal({
   // Audio tracks (Embedded MKV from mpv or HLS)
   const [audioTracks, setAudioTracks] = useState<{ id: number; name: string }[]>([]);
   const [activeAudioId, setActiveAudioId] = useState<number>(1);
+  const lastScrobbleActionRef = useRef<string | null>(null);
+
+  // Silent Trakt scrobble on play/pause transitions (deduplicated; never interrupts playback)
+  useEffect(() => {
+    if (duration <= 10 || shortRejectedRef.current) return;
+    const action = playing ? "start" : "pause";
+    if (lastScrobbleActionRef.current === action) return;
+    lastScrobbleActionRef.current = action;
+    const pct = Math.min(100, Math.max(0, (latestPosRef.current.cur / duration) * 100));
+    void traktScrobble(action, mediaType, streamId, pct);
+  }, [playing, duration, mediaType, streamId]);
 
   // Detect native mpv engine once on mount
   useEffect(() => {
@@ -638,6 +650,11 @@ export function VideoPlayerModal({
     const { cur, dur } = latestPosRef.current;
     if (cur > 2 && dur > 10 && !shortRejectedRef.current) {
       onSaveProgress(Math.round(cur * 1000), Math.round(dur * 1000));
+      if (lastScrobbleActionRef.current !== "stop") {
+        lastScrobbleActionRef.current = "stop";
+        const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
+        void traktScrobble("stop", mediaType, streamId, pct);
+      }
     }
     if (isTauri()) {
       void (async () => {

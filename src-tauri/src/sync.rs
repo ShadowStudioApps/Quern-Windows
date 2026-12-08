@@ -6,6 +6,7 @@ use crate::addons::{fetch_manifest_with_client, InstalledAddon};
 use crate::crypto::{b64url_decode, decrypt_v1, encrypt_v1};
 use crate::pin;
 use crate::plugins::{fetch_and_validate_repo_manifest, PluginItem, PluginRepository};
+use crate::tmdb;
 use crate::{DesktopState, FavoriteItem, HomeCollection, UserProfile, WatchProgressItem};
 use futures::future::join_all;
 use rand::Rng;
@@ -698,6 +699,21 @@ pub fn build_device_payload(app_version: &str, now: u64) -> Value {
 
 /// Builds the `secrets` payload by cloning every existing remote field byte-for-byte
 /// (debrid, servers, tmdb, trakt, and any unknown keys) and rewriting ONLY `profilePins`.
+/// Read-only extraction of `secrets.tmdb` in Android's format (`{ apiKey, language }`).
+/// Windows NEVER writes `tmdb` back to `secrets`.
+pub fn extract_synced_tmdb_from_secrets(raw: &Value) -> Option<(String, String)> {
+    let t = raw["tmdb"].as_object()?;
+    let api_key = t.get("apiKey")?.as_str()?.trim().to_string();
+    let language = t
+        .get("language")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("en-US")
+        .to_string();
+    Some((api_key, language))
+}
+
 pub fn build_secrets_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
     let mut root = base_object(prev_raw);
     if !root.contains_key("formatVersion") {
@@ -1578,6 +1594,15 @@ pub async fn push_section_with_conflict_retry(
     };
     let h = hash_json(&local_payload);
     if meta.hashes.get(section).map(|s| s.as_str()) == Some(h.as_str()) {
+        // Step 5 leftover: when `secrets` payload hash already matches the server hash
+        // (e.g. set then remove PIN before any sync), clear the included dirty profile IDs.
+        if section == "secrets" {
+            for (pid, pushed_ts) in &pushed_dirty_pins {
+                if meta.dirty_pin_profiles.get(pid).copied().unwrap_or(0) <= *pushed_ts {
+                    meta.dirty_pin_profiles.remove(pid);
+                }
+            }
+        }
         return Ok(PushSectionResult {
             pushed: false,
             remote_merged: None,
@@ -1851,6 +1876,11 @@ pub async fn sync_all_two_way_locked(
     for resolved in remote_merges_for_commit {
         apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
     }
+    if let Some(raw_sec) = meta.raw_sections.get("secrets") {
+        if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
+            tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
+        }
+    }
     merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
     for (pid, disk_ts) in &disk_meta.dirty_pin_profiles {
         if *disk_ts > started_dirty_pins.get(pid).copied().unwrap_or(0) {
@@ -1930,6 +1960,11 @@ pub async fn push_pending_sections_locked(
     let state_changed = !remote_merges_for_commit.is_empty();
     for resolved in remote_merges_for_commit {
         apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
+    }
+    if let Some(raw_sec) = meta.raw_sections.get("secrets") {
+        if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
+            tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
+        }
     }
     merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
     for (pid, disk_ts) in &disk_meta.dirty_pin_profiles {
@@ -2073,6 +2108,7 @@ pub async fn sign_out_with_flush(
 
     let _guard = state_lock.lock().await;
     clear_session(config_dir);
+    tmdb::clear_synced_tmdb_config(config_dir);
     let _ = clear_sync_meta_for_sign_out(config_dir);
     Ok(())
 }
@@ -2101,6 +2137,7 @@ pub async fn delete_account_remote(
     }
     let _guard = state_lock.lock().await;
     clear_session(config_dir);
+    tmdb::clear_synced_tmdb_config(config_dir);
     let _ = clear_sync_meta_for_sign_out(config_dir);
     Ok(())
 }
@@ -3206,5 +3243,93 @@ mod sync_tests {
 
         server.abort();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn step5_leftover_set_then_remove_pin_clears_dirty_and_accepts_remote() {
+        let dir = temp_dir("step5_leftover");
+        let enc_key = [55u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        let now = 1_750_000_000_000u64;
+        let initial_secrets = json!({
+            "formatVersion": 1,
+            "profilePins": {}
+        });
+        let mut state = DesktopState::default();
+        let mut meta = load_sync_meta(&dir);
+        meta.secrets_pulled = true;
+        meta.revisions.insert("secrets".to_string(), 2);
+        meta.raw_sections
+            .insert("secrets".to_string(), initial_secrets.clone());
+        let base_payload = build_secrets_payload(&state, Some(&initial_secrets));
+        meta.hashes
+            .insert("secrets".to_string(), hash_json(&base_payload));
+
+        // User sets then removes PIN before any sync -> pin_code is back to None, but "main" is dirty
+        state.profiles[0].pin_code = None;
+        meta.dirty_pin_profiles.insert("main".to_string(), now);
+
+        let client = Client::new();
+        let mut sess = session.clone();
+        let res = push_section_with_conflict_retry(
+            "http://127.0.0.1:1",
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            now + 100,
+        )
+        .await
+        .expect("no-op push should succeed without network");
+        assert!(!res.pushed);
+        assert!(
+            meta.dirty_pin_profiles.is_empty(),
+            "dirty map must be cleared when rebuilt hash matches last synced hash"
+        );
+
+        // A later remote PIN for "main" is now applied cleanly
+        let salt = [0x77u8; 16];
+        let remote_hash = pin::hash_pin_with_salt("8080", &salt, pin::ITERATIONS).unwrap();
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "profilePins": { "main": remote_hash }
+        });
+        apply_resolved_section_to_state(
+            ResolvedRemoteSection::Generic {
+                section: "secrets".to_string(),
+                raw: remote_secrets,
+            },
+            &mut state,
+            &mut meta,
+            now + 200,
+        );
+        assert_eq!(state.profiles[0].pin_code.as_deref(), Some(remote_hash.as_str()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secrets_parsing_reads_tmdb_user_key_without_changing_row() {
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "tmdb": { "apiKey": "dummy_synced_tmdb_key", "language": "ar-SA" },
+            "trakt": { "clientId": "c1", "accessToken": "t1" },
+            "profilePins": {}
+        });
+        let parsed = extract_synced_tmdb_from_secrets(&remote_secrets).expect("tmdb parsed");
+        assert_eq!(parsed.0, "dummy_synced_tmdb_key");
+        assert_eq!(parsed.1, "ar-SA");
+
+        // Rebuilding secrets payload never modifies tmdb or trakt fields
+        let state = DesktopState::default();
+        let rebuilt = build_secrets_payload(&state, Some(&remote_secrets));
+        assert_eq!(rebuilt["tmdb"], remote_secrets["tmdb"]);
+        assert_eq!(rebuilt["trakt"], remote_secrets["trakt"]);
     }
 }
