@@ -1,8 +1,39 @@
 import { useState } from "react";
-import { Bookmark, Home, Search, Settings } from "lucide-react";
+import { Bookmark, Home, Settings } from "lucide-react";
 import { QuernStrings } from "../i18n/strings";
 import { AppTab, NavigationStyle, UserProfile } from "../model/state";
 import { ProfileAvatarCircle } from "./ProfileAvatar";
+
+function SearchPlayIcon({
+  size = 18,
+  active = false,
+}: {
+  size?: number;
+  active?: boolean;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={active ? 2.15 : 1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <circle cx="10.5" cy="10.5" r="7.5" />
+      <path d="M16.1 16.1L21 21" />
+      <polygon
+        points="8.8,7.6 13.7,10.5 8.8,13.4"
+        fill={active ? "currentColor" : "none"}
+        strokeWidth={1.7}
+      />
+    </svg>
+  );
+}
 
 export function NavRail({
   tab,
@@ -25,27 +56,45 @@ export function NavRail({
 }) {
   const [hovered, setHovered] = useState(false);
 
-  const items: [AppTab, string, typeof Home][] = [
-    ["home", strings.navHome, Home],
-    ["search", strings.navSearch, Search],
-    ["library", strings.navLibrary, Bookmark],
-    ["settings", strings.navSettings, Settings],
+  const renderIcon = (id: AppTab, size: number, active: boolean) => {
+    switch (id) {
+      case "home":
+        return <Home size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
+      case "search":
+        return <SearchPlayIcon size={size} active={active} />;
+      case "library":
+        return <Bookmark size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
+      case "settings":
+        return <Settings size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
+    }
+  };
+
+  const items: [AppTab, string][] = [
+    ["home", strings.navHome],
+    ["search", strings.navSearch],
+    ["library", strings.navLibrary],
+    ["settings", strings.navSettings],
   ];
 
   if (navigationStyle === "TOP_BAR") {
     return (
       <header className={`q-topbar ${amoledPureBlack ? "amoled" : ""}`}>
         <nav className="q-topbar-nav">
-          {items.map(([id, label, Icon]) => (
-            <button
-              key={id}
-              className={`q-topbar-item ${tab === id ? "active" : ""}`}
-              onClick={() => onSelectTab(id)}
-            >
-              <Icon size={16} />
-              <span>{label}</span>
-            </button>
-          ))}
+          {items.map(([id, label]) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                className={`q-topbar-item ${active ? "active" : ""}`}
+                onClick={() => onSelectTab(id)}
+                aria-label={label}
+                title={label}
+              >
+                {renderIcon(id, 16, active)}
+                <span>{label}</span>
+              </button>
+            );
+          })}
         </nav>
 
         <button className="q-topbar-profile" onClick={onOpenProfiles} title={strings.whosWatching}>
@@ -74,17 +123,21 @@ export function NavRail({
       }}
     >
       <nav className="q-rail-nav">
-        {items.map(([id, label, Icon]) => (
-          <button
-            key={id}
-            className={`q-rail-item ${tab === id ? "active" : ""}`}
-            onClick={() => onSelectTab(id)}
-            title={collapsed ? label : undefined}
-          >
-            <Icon size={18} style={{ flexShrink: 0 }} />
-            {!collapsed && <span>{label}</span>}
-          </button>
-        ))}
+        {items.map(([id, label]) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              className={`q-rail-item ${active ? "active" : ""}`}
+              onClick={() => onSelectTab(id)}
+              aria-label={label}
+              title={label}
+            >
+              {renderIcon(id, 18, active)}
+              {!collapsed && <span>{label}</span>}
+            </button>
+          );
+        })}
       </nav>
 
       <button

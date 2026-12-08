@@ -224,3 +224,64 @@ function assertIdempotentAndSafeReplay(name, baseState, updater, remoteMergePatc
 }
 
 console.log("stateReplay idempotency tests passed (10/10)");
+
+// 11. Profile PIN launch gate policy & 5-attempt / 30s lockout tracker
+import {
+  canDismissPickerWithBack,
+  isProfileLocked,
+  PIN_LOCKOUT_MS,
+  PIN_MAX_ATTEMPTS,
+  PinAttemptTracker,
+  requiresPinForManage,
+  requiresPinForSelection,
+  requiresSingleProfileLaunchPin,
+} from "../src/data/pinPolicy.ts";
+
+{
+  const validHash =
+    "pbkdf2v1:100000:AAECAwQFBgcICQoLDA0ODw==:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+  const locked = { id: "main", pinCode: validHash };
+  const unlocked = { id: "guest", pinCode: null };
+  const badHash = { id: "bad", pinCode: "1234" };
+
+  assert.equal(isProfileLocked(locked), true);
+  assert.equal(isProfileLocked(unlocked), false);
+  assert.equal(isProfileLocked(badHash), false);
+
+  // Cold start single locked profile MUST require PIN; unlocked clears gate
+  assert.equal(requiresSingleProfileLaunchPin([locked], locked, null), true);
+  assert.equal(requiresSingleProfileLaunchPin([locked], locked, "main"), false);
+  assert.equal(requiresSingleProfileLaunchPin([unlocked], unlocked, null), false);
+
+  // Launch gate requires PIN even for active profile; rail picker skips only unlockedProfileId
+  assert.equal(requiresPinForSelection(locked, true, "main"), true);
+  assert.equal(requiresPinForSelection(locked, false, "main"), false);
+  assert.equal(requiresPinForSelection(locked, false, "guest"), true);
+  assert.equal(requiresPinForSelection(unlocked, true, null), false);
+
+  // Closing launch gate without PIN is forbidden when active profile is locked
+  assert.equal(canDismissPickerWithBack(true, locked, null), false);
+  assert.equal(canDismissPickerWithBack(true, locked, "main"), true);
+  assert.equal(canDismissPickerWithBack(false, locked, null), true);
+
+  // P3: Editing/deleting a locked profile requires PIN unless already unlocked in this run
+  assert.equal(requiresPinForManage(locked, null), true);
+  assert.equal(requiresPinForManage(locked, "guest"), true);
+  assert.equal(requiresPinForManage(locked, "main"), false);
+  assert.equal(requiresPinForManage(unlocked, null), false);
+
+  // 5 wrong attempts -> 30s lockout, reset on success
+  const tracker = new PinAttemptTracker();
+  const t0 = 1_000_000;
+  for (let i = 1; i < PIN_MAX_ATTEMPTS; i += 1) {
+    tracker.recordFailure("main", t0);
+    assert.equal(tracker.lockoutRemainingSec("main", t0), 0);
+  }
+  tracker.recordFailure("main", t0);
+  assert.equal(tracker.lockoutRemainingSec("main", t0), 30);
+  assert.equal(tracker.lockoutRemainingSec("main", t0 + PIN_LOCKOUT_MS), 0);
+  tracker.recordSuccess("main");
+  assert.equal(tracker.lockoutRemainingSec("main", t0), 0);
+}
+
+console.log("pinPolicy tests passed (1/1)");

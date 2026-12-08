@@ -1,32 +1,83 @@
-import { useState } from "react";
-import { Plus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Lock, Pencil, Plus } from "lucide-react";
 import { MONOGRAM_TINTS } from "../data/avatars";
+import {
+  canDismissPickerWithBack,
+  isProfileLocked,
+  requiresPinForManage,
+  requiresPinForSelection,
+} from "../data/pinPolicy";
+import { profileVerifyPin } from "../data/storage";
 import { QuernStrings } from "../i18n/strings";
-import { UserProfile } from "../model/state";
+import { DesktopState, UserProfile } from "../model/state";
+import { EditProfileModal } from "./EditProfileModal";
+import { PinKeypadModal } from "./PinKeypadModal";
 import { ProfileAvatarCircle } from "./ProfileAvatar";
 import { ProfileBackgroundLayer } from "./ProfileBackground";
 
 export function ProfilePicker({
   profiles,
   activeProfileId,
+  isLaunchGate,
+  unlockedProfileId,
   strings,
   onSelectProfile,
   onCreateProfile,
+  onSaveProfile,
+  onPinStateUpdated,
+  onDeleteProfile,
+  onDismiss,
 }: {
   profiles: UserProfile[];
   activeProfileId: string;
+  isLaunchGate: boolean;
+  unlockedProfileId: string | null;
   strings: QuernStrings;
-  onSelectProfile: (id: string) => void;
+  onSelectProfile: (id: string, unlockedNow: boolean) => void;
   onCreateProfile: (profile: UserProfile) => void;
+  onSaveProfile: (updated: UserProfile) => void;
+  onPinStateUpdated: (nextState: DesktopState) => void;
+  onDeleteProfile: (profileId: string) => void;
+  onDismiss: () => void;
 }) {
   const [hoveredId, setHoveredId] = useState<string>(activeProfileId);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+  const [editMode, setEditMode] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [pinPrompt, setPinPrompt] = useState<{
+    profile: UserProfile;
+    purpose: "select" | "edit";
+  } | null>(null);
 
+  const activeProfile =
+    profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const previewProfile =
-    profiles.find((p) => p.id === hoveredId) ??
-    profiles.find((p) => p.id === activeProfileId) ??
-    profiles[0];
+    profiles.find((p) => p.id === hoveredId) ?? activeProfile;
+  const editingProfile =
+    profiles.find((p) => p.id === editingProfileId) ?? null;
+
+  const canDismiss = canDismissPickerWithBack(
+    isLaunchGate,
+    activeProfile,
+    unlockedProfileId
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !creating && !editingProfile && !pinPrompt) {
+        if (editMode) {
+          e.preventDefault();
+          setEditMode(false);
+        } else if (canDismiss && !isLaunchGate) {
+          e.preventDefault();
+          onDismiss();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [creating, editingProfile, pinPrompt, editMode, canDismiss, isLaunchGate, onDismiss]);
 
   const handleCreate = () => {
     const trimmed = newName.trim();
@@ -40,9 +91,26 @@ export function ProfilePicker({
       avatarUrl: null,
       backgroundKey: "aurora",
       backgroundUrl: null,
+      pinCode: null,
     });
     setNewName("");
     setCreating(false);
+  };
+
+  const handleTileClick = (profile: UserProfile) => {
+    if (editMode) {
+      if (requiresPinForManage(profile, unlockedProfileId)) {
+        setPinPrompt({ profile, purpose: "edit" });
+      } else {
+        setEditingProfileId(profile.id);
+      }
+      return;
+    }
+    if (requiresPinForSelection(profile, isLaunchGate, unlockedProfileId)) {
+      setPinPrompt({ profile, purpose: "select" });
+      return;
+    }
+    onSelectProfile(profile.id, false);
   };
 
   return (
@@ -72,7 +140,7 @@ export function ProfilePicker({
         }}
       >
         <h1 className="q-serif-title" style={{ fontSize: 34 }}>
-          {strings.whosWatching}
+          {editMode ? strings.editProfilesBtn : strings.whosWatching}
         </h1>
 
         <div
@@ -85,12 +153,13 @@ export function ProfilePicker({
         >
           {profiles.map((profile) => {
             const focused = hoveredId === profile.id;
+            const locked = isProfileLocked(profile);
             return (
               <button
                 key={profile.id}
                 onMouseEnter={() => setHoveredId(profile.id)}
                 onFocus={() => setHoveredId(profile.id)}
-                onClick={() => onSelectProfile(profile.id)}
+                onClick={() => handleTileClick(profile)}
                 style={{
                   position: "relative",
                   width: 170,
@@ -116,6 +185,43 @@ export function ProfilePicker({
                 <ProfileBackgroundLayer profile={profile} isTile />
                 <div style={{ position: "relative", zIndex: 2 }}>
                   <ProfileAvatarCircle profile={profile} size={110} />
+                  {editMode && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        borderRadius: "50%",
+                        background: "rgba(9, 11, 17, 0.56)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "#fff",
+                      }}
+                    >
+                      <Pencil size={26} />
+                    </div>
+                  )}
+                  {locked && (
+                    <div
+                      title={strings.pinLockedLabel}
+                      style={{
+                        position: "absolute",
+                        bottom: 2,
+                        insetInlineEnd: 2,
+                        width: 26,
+                        height: 26,
+                        borderRadius: "50%",
+                        background: "rgba(11, 14, 22, 0.92)",
+                        border: "1.5px solid rgba(255,255,255,0.32)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "var(--q-focus-ring)",
+                      }}
+                    >
+                      <Lock size={13} />
+                    </div>
+                  )}
                 </div>
                 <span
                   style={{
@@ -136,7 +242,7 @@ export function ProfilePicker({
             );
           })}
 
-          {profiles.length < 6 && (
+          {!editMode && profiles.length < 6 && (
             <button
               onClick={() => setCreating(true)}
               style={{
@@ -167,6 +273,22 @@ export function ProfilePicker({
                 <Plus size={30} />
               </div>
               <span style={{ fontSize: 15, fontWeight: 600 }}>{strings.createProfile}</span>
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: 12 }}>
+          <button
+            type="button"
+            className={`q-btn ${editMode ? "primary" : ""}`}
+            onClick={() => setEditMode((v) => !v)}
+          >
+            <Pencil size={14} />
+            <span>{editMode ? strings.doneEditingBtn : strings.editProfilesBtn}</span>
+          </button>
+          {!isLaunchGate && canDismiss && !editMode && (
+            <button type="button" className="q-btn" onClick={onDismiss}>
+              {strings.backBtn}
             </button>
           )}
         </div>
@@ -202,6 +324,39 @@ export function ProfilePicker({
             </div>
           </div>
         </div>
+      )}
+
+      {pinPrompt && (
+        <PinKeypadModal
+          profile={pinPrompt.profile}
+          title={pinPrompt.profile.name}
+          subtitle={strings.pinEnterSubtitle}
+          strings={strings}
+          verifyPin={(raw) => profileVerifyPin(pinPrompt.profile.id, raw)}
+          canDismiss
+          onDismiss={() => setPinPrompt(null)}
+          onAccepted={() => {
+            const target = pinPrompt;
+            setPinPrompt(null);
+            if (target.purpose === "edit") {
+              setEditingProfileId(target.profile.id);
+            } else {
+              onSelectProfile(target.profile.id, true);
+            }
+          }}
+        />
+      )}
+
+      {editingProfile && (
+        <EditProfileModal
+          profile={editingProfile}
+          canDelete={profiles.length > 1}
+          strings={strings}
+          onClose={() => setEditingProfileId(null)}
+          onSaveProfile={onSaveProfile}
+          onPinStateUpdated={onPinStateUpdated}
+          onDeleteProfile={onDeleteProfile}
+        />
       )}
     </div>
   );

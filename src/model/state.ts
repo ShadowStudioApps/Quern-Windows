@@ -8,6 +8,8 @@ export interface UserProfile {
   avatarUrl: string | null;
   backgroundKey: string | null;
   backgroundUrl: string | null;
+  /** Salted PBKDF2-HMAC-SHA256 hash (`pbkdf2v1:...`) only; never a raw PIN. */
+  pinCode?: string | null;
 }
 
 export interface CatalogExtraDef {

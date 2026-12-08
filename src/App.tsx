@@ -5,6 +5,7 @@ import { DetailView } from "./components/DetailView";
 import { FullscreenButton } from "./components/FullscreenButton";
 import { HomeView, PosterCard } from "./components/HomeView";
 import { NavRail } from "./components/NavRail";
+import { SingleProfileLaunchPinGate } from "./components/PinKeypadModal";
 import { ProfileBackgroundLayer } from "./components/ProfileBackground";
 import { ProfilePicker } from "./components/ProfilePicker";
 import { SettingsSection, SettingsView } from "./components/SettingsView";
@@ -16,6 +17,7 @@ import {
   isTextPlaceholder,
   pickBestPlayableStream,
 } from "./data/sourceStreamGuard";
+import { requiresSingleProfileLaunchPin } from "./data/pinPolicy";
 import {
   applyPluginFailureTargets,
   LoggedUpdater,
@@ -37,6 +39,7 @@ import {
   loadDesktopState,
   markHomeStable,
   prepareNormalRestart,
+  profileVerifyPin,
   recordCrash,
   recordFavoriteDeletion,
   recordLocalMetric,
@@ -100,6 +103,8 @@ export function App() {
   const [settingsStartSection, setSettingsStartSection] = useState<SettingsSection>("account");
   const [openDiagFlag, setOpenDiagFlag] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [isLaunchGate, setIsLaunchGate] = useState(true);
+  const [unlockedProfileId, setUnlockedProfileId] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<DesktopRuntimeInfo>({
     appVersion: "1.12.0",
     platform: "windows",
@@ -301,6 +306,8 @@ export function App() {
       setRuntime(info);
       setSafeMode(sm);
       setPickerOpen(cleanState.profiles.length > 1);
+      setIsLaunchGate(true);
+      setUnlockedProfileId(null);
 
       // Crash recovery: reopen last tab when recovering from a crash (not in Safe Mode)
       if (!sm.safeModeActive && recovery?.pendingRestore) {
@@ -643,10 +650,16 @@ export function App() {
           <ProfilePicker
             profiles={state.profiles}
             activeProfileId={state.activeProfileId}
+            isLaunchGate={isLaunchGate}
+            unlockedProfileId={unlockedProfileId}
             strings={strings}
-            onSelectProfile={(id) => {
+            onSelectProfile={(id, unlockedNow) => {
               const changed = id !== state.activeProfileId;
               updateState((s) => ({ ...s, activeProfileId: id }));
+              if (unlockedNow || unlockedProfileId !== id) {
+                setUnlockedProfileId(id);
+              }
+              setIsLaunchGate(false);
               setPickerOpen(false);
               // v1.12.0: choosing the same profile no longer resets the tab or closes Details
               if (changed) {
@@ -660,9 +673,51 @@ export function App() {
                 profiles: upsertById(s.profiles, profile),
                 activeProfileId: profile.id,
               }));
+              setUnlockedProfileId(profile.id);
+              setIsLaunchGate(false);
               setPickerOpen(false);
               setSelectedMedia(null);
               setTab("home");
+            }}
+            onSaveProfile={(updated) => {
+              updateState((s) => ({
+                ...s,
+                profiles: upsertById(s.profiles, updated),
+              }));
+            }}
+            onPinStateUpdated={(nextState) => {
+              updateState((s) => ({
+                ...s,
+                profiles: nextState.profiles,
+              }));
+            }}
+            onDeleteProfile={(profileId) => {
+              updateState((s) => {
+                if (s.profiles.length <= 1) return s;
+                const remaining = s.profiles.filter((x) => x.id !== profileId);
+                return {
+                  ...s,
+                  profiles: remaining,
+                  activeProfileId:
+                    s.activeProfileId === profileId ? remaining[0].id : s.activeProfileId,
+                };
+              });
+            }}
+            onDismiss={() => {
+              setIsLaunchGate(false);
+              setPickerOpen(false);
+            }}
+          />
+        </div>
+      ) : requiresSingleProfileLaunchPin(state.profiles, activeProfile, unlockedProfileId) ? (
+        <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
+          <SingleProfileLaunchPinGate
+            profile={activeProfile}
+            strings={strings}
+            verifyPin={(raw) => profileVerifyPin(activeProfile.id, raw)}
+            onUnlocked={(id) => {
+              setUnlockedProfileId(id);
+              setIsLaunchGate(false);
             }}
           />
         </div>
@@ -690,7 +745,10 @@ export function App() {
               setOpenDiagFlag(false);
               setTab(nextTab);
             }}
-            onOpenProfiles={() => setPickerOpen(true)}
+            onOpenProfiles={() => {
+              setIsLaunchGate(false);
+              setPickerOpen(true);
+            }}
           />
 
           <main className="q-main" style={{ position: "relative", zIndex: 2 }}>
@@ -919,6 +977,7 @@ export function App() {
                 account={account}
                 runtime={runtime}
                 safeMode={safeMode}
+                unlockedProfileId={unlockedProfileId}
                 strings={strings}
                 initialSection={settingsStartSection}
                 openDiagnosticsOnMount={openDiagFlag}

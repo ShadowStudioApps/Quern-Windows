@@ -48,53 +48,71 @@ export function ProfileAvatarCircle({
         position: "relative",
         width: size,
         height: size,
-        borderRadius: "999px",
-        background: `radial-gradient(circle at 50% 14%, rgba(255,255,255,0.20) 0%, rgba(255,255,255,0.03) 34%, transparent 56%), radial-gradient(circle at 50% 58%, ${glowHex}58 0%, ${glowHex}1c 48%, transparent 74%), linear-gradient(180deg, #151923 0%, #090b10 100%)`,
-        boxShadow: `inset 0 0 0 ${ringWidth}px ${ringHex}cc, inset 0 0 0 ${ringWidth + 1}px rgba(255,255,255,0.18)`,
+        borderRadius: "50%",
+        padding: ringWidth,
+        boxSizing: "border-box",
+        background: `linear-gradient(145deg, ${ringHex}ee 0%, ${ringHex}99 100%)`,
+        boxShadow: `0 0 0 1px rgba(255,255,255,0.18)`,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        overflow: "hidden",
         flexShrink: 0,
       }}
     >
-      {customUrl && !imgError ? (
-        <img
-          src={customUrl}
-          alt={profile.name}
-          onError={() => setImgError(true)}
-          style={{
-            width: `calc(100% - ${ringWidth * 2}px)`,
-            height: `calc(100% - ${ringWidth * 2}px)`,
-            borderRadius: "999px",
-            objectFit: "cover",
-          }}
-        />
-      ) : resolvedAvatar ? (
-        <img
-          src={resolvedAvatar.src}
-          alt=""
-          style={{
-            width: "85%",
-            height: "85%",
-            objectFit: "contain",
-            pointerEvents: "none",
-          }}
-        />
-      ) : (
-        <span
-          style={{
-            fontFamily: "var(--q-serif)",
-            fontWeight: 700,
-            fontSize: Math.round(size * 0.36),
-            letterSpacing: "0.04em",
-            color: "#f8fafc",
-            textShadow: `0 2px 12px ${glowHex}88`,
-          }}
-        >
-          {initials}
-        </span>
-      )}
+      <div
+        style={{
+          width: "100%",
+          height: "100%",
+          borderRadius: "50%",
+          overflow: "hidden",
+          clipPath: "circle(50% at 50% 50%)",
+          background: `radial-gradient(circle at 50% 14%, rgba(255,255,255,0.20) 0%, rgba(255,255,255,0.03) 34%, transparent 56%), radial-gradient(circle at 50% 58%, ${glowHex}58 0%, ${glowHex}1c 48%, transparent 74%), linear-gradient(180deg, #151923 0%, #090b10 100%)`,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {customUrl && !imgError ? (
+          <img
+            src={customUrl}
+            alt={profile.name}
+            onError={() => setImgError(true)}
+            style={{
+              width: "100%",
+              height: "100%",
+              borderRadius: "50%",
+              objectFit: "cover",
+              display: "block",
+            }}
+          />
+        ) : resolvedAvatar ? (
+          <img
+            src={resolvedAvatar.src}
+            alt=""
+            style={{
+              width: "100%",
+              height: "100%",
+              borderRadius: "50%",
+              objectFit: "cover",
+              display: "block",
+              pointerEvents: "none",
+            }}
+          />
+        ) : (
+          <span
+            style={{
+              fontFamily: "var(--q-serif)",
+              fontWeight: 700,
+              fontSize: Math.round(size * 0.36),
+              letterSpacing: "0.04em",
+              color: "#f8fafc",
+              textShadow: `0 2px 12px ${glowHex}88`,
+            }}
+          >
+            {initials}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

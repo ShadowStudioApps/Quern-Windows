@@ -12,8 +12,10 @@ import {
   Info,
   LayoutGrid,
   Link2,
+  Lock,
   LogOut,
   Palette,
+  Pencil,
   Pin,
   PlayCircle,
   Plus,
@@ -27,6 +29,7 @@ import {
   User,
 } from "lucide-react";
 import { CRYSTAL_THEMES, AppThemePreset } from "../data/themes";
+import { isProfileLocked, requiresPinForManage } from "../data/pinPolicy";
 import {
   applyAddonOrder,
   setCollectionPinned,
@@ -44,6 +47,7 @@ import {
   importStateBackup,
   installAddonUrl,
   installPluginRepo,
+  profileVerifyPin,
   recordPluginRepoDeletion,
   recordProgressDeletions,
   refreshAllAddons,
@@ -64,6 +68,8 @@ import {
   SafeModeState,
   UserProfile,
 } from "../model/state";
+import { EditProfileModal } from "./EditProfileModal";
+import { PinKeypadModal } from "./PinKeypadModal";
 import { ProfileAvatarCircle, ProfileAvatarPicker } from "./ProfileAvatar";
 import { ProfileBackgroundPicker } from "./ProfileBackground";
 
@@ -133,6 +139,7 @@ export function SettingsView({
   account,
   runtime,
   safeMode,
+  unlockedProfileId,
   strings,
   initialSection = "account",
   openDiagnosticsOnMount = false,
@@ -145,6 +152,7 @@ export function SettingsView({
   account: PublicAccountState;
   runtime: DesktopRuntimeInfo;
   safeMode: SafeModeState;
+  unlockedProfileId: string | null;
   strings: QuernStrings;
   initialSection?: SettingsSection;
   openDiagnosticsOnMount?: boolean;
@@ -161,6 +169,12 @@ export function SettingsView({
   const [searchQuery, setSearchQuery] = useState("");
   const [avatarTargetId, setAvatarTargetId] = useState<string | null>(null);
   const [bgTargetId, setBgTargetId] = useState<string | null>(null);
+  const [editProfileTargetId, setEditProfileTargetId] = useState<string | null>(null);
+  const [confirmDeleteProfileId, setConfirmDeleteProfileId] = useState<string | null>(null);
+  const [pinGateTarget, setPinGateTarget] = useState<{
+    profile: UserProfile;
+    action: "edit" | "avatar" | "background" | "delete";
+  } | null>(null);
   const [showLicenses, setShowLicenses] = useState(false);
 
   // Diagnostic report modal
@@ -204,6 +218,30 @@ export function SettingsView({
     state.profiles.find((p) => p.id === state.activeProfileId) ?? state.profiles[0];
   const avatarTarget = state.profiles.find((p) => p.id === avatarTargetId) ?? null;
   const bgTarget = state.profiles.find((p) => p.id === bgTargetId) ?? null;
+  const editProfileTarget = state.profiles.find((p) => p.id === editProfileTargetId) ?? null;
+  const confirmDeleteProfile =
+    state.profiles.find((p) => p.id === confirmDeleteProfileId) ?? null;
+
+  const executeProfileAction = (
+    profile: UserProfile,
+    action: "edit" | "avatar" | "background" | "delete"
+  ) => {
+    if (action === "edit") setEditProfileTargetId(profile.id);
+    else if (action === "avatar") setAvatarTargetId(profile.id);
+    else if (action === "background") setBgTargetId(profile.id);
+    else if (action === "delete") setConfirmDeleteProfileId(profile.id);
+  };
+
+  const requestManageProfile = (
+    profile: UserProfile,
+    action: "edit" | "avatar" | "background" | "delete"
+  ) => {
+    if (requiresPinForManage(profile, unlockedProfileId)) {
+      setPinGateTarget({ profile, action });
+    } else {
+      executeProfileAction(profile, action);
+    }
+  };
 
   const updateProfile = (id: string, fn: (p: UserProfile) => UserProfile) => {
     onUpdateState((prev) => ({
@@ -716,35 +754,50 @@ export function SettingsView({
                     <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                       <ProfileAvatarCircle profile={p} size={46} />
                       <div>
-                        <div style={{ fontSize: 15, fontWeight: 700 }}>{p.name}</div>
+                        <div style={{ fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
+                          <span>{p.name}</span>
+                          {isProfileLocked(p) && (
+                            <span
+                              title={strings.pinLockedLabel}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 4,
+                                fontSize: 11,
+                                fontWeight: 600,
+                                color: "var(--q-focus-ring)",
+                                background: "var(--q-accent-soft)",
+                                padding: "2px 7px",
+                                borderRadius: 999,
+                              }}
+                            >
+                              <Lock size={11} />
+                              <span>PIN</span>
+                            </span>
+                          )}
+                        </div>
                         <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
                           {strings.bgNames[p.backgroundKey ?? ""] ?? p.backgroundKey ?? "Crystal"}
                         </div>
                       </div>
                     </div>
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      <button className="q-btn" onClick={() => setAvatarTargetId(p.id)}>
+                      <button className="q-btn primary" onClick={() => requestManageProfile(p, "edit")}>
+                        <Pencil size={14} />
+                        <span>{strings.editProfileTitle}</span>
+                      </button>
+                      <button className="q-btn" onClick={() => requestManageProfile(p, "avatar")}>
                         <User size={14} />
                         <span>{strings.pictureLabel}</span>
                       </button>
-                      <button className="q-btn" onClick={() => setBgTargetId(p.id)}>
+                      <button className="q-btn" onClick={() => requestManageProfile(p, "background")}>
                         <Image size={14} />
                         <span>{strings.backgroundLabel}</span>
                       </button>
                       {state.profiles.length > 1 && (
                         <button
                           className="q-btn danger"
-                          onClick={() =>
-                            onUpdateState((prev) => {
-                              const remaining = prev.profiles.filter((x) => x.id !== p.id);
-                              return {
-                                ...prev,
-                                profiles: remaining,
-                                activeProfileId:
-                                  prev.activeProfileId === p.id ? remaining[0].id : prev.activeProfileId,
-                              };
-                            })
-                          }
+                          onClick={() => requestManageProfile(p, "delete")}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -1976,6 +2029,96 @@ export function SettingsView({
       </div>
 
       {/* Avatar Picker Modal */}
+      {pinGateTarget && (
+        <PinKeypadModal
+          profile={pinGateTarget.profile}
+          title={pinGateTarget.profile.name}
+          subtitle={strings.pinEnterSubtitle}
+          strings={strings}
+          verifyPin={(raw) => profileVerifyPin(pinGateTarget.profile.id, raw)}
+          canDismiss
+          onDismiss={() => setPinGateTarget(null)}
+          onAccepted={() => {
+            const target = pinGateTarget;
+            setPinGateTarget(null);
+            executeProfileAction(target.profile, target.action);
+          }}
+        />
+      )}
+
+      {confirmDeleteProfile && (
+        <div className="q-modal-backdrop" onClick={() => setConfirmDeleteProfileId(null)}>
+          <div className="q-modal" style={{ width: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div className="q-modal-header">
+              <h3 className="q-serif-title" style={{ fontSize: 19, margin: 0 }}>
+                {strings.deleteProfileConfirmTitle}
+              </h3>
+            </div>
+            <div className="q-modal-body" style={{ fontSize: 13.5, color: "var(--q-text-muted)" }}>
+              {strings.deleteProfileConfirmBody}
+            </div>
+            <div className="q-modal-footer">
+              <button type="button" className="q-btn" onClick={() => setConfirmDeleteProfileId(null)}>
+                {strings.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="q-btn danger"
+                onClick={() => {
+                  const targetId = confirmDeleteProfile.id;
+                  setConfirmDeleteProfileId(null);
+                  onUpdateState((prev) => {
+                    if (prev.profiles.length <= 1) return prev;
+                    const remaining = prev.profiles.filter((x) => x.id !== targetId);
+                    return {
+                      ...prev,
+                      profiles: remaining,
+                      activeProfileId:
+                        prev.activeProfileId === targetId ? remaining[0].id : prev.activeProfileId,
+                    };
+                  });
+                }}
+              >
+                {strings.deleteBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editProfileTarget && (
+        <EditProfileModal
+          profile={editProfileTarget}
+          canDelete={state.profiles.length > 1}
+          strings={strings}
+          onClose={() => setEditProfileTargetId(null)}
+          onSaveProfile={(updated) =>
+            onUpdateState((prev) => ({
+              ...prev,
+              profiles: upsertById(prev.profiles, updated),
+            }))
+          }
+          onPinStateUpdated={(nextState) =>
+            onUpdateState((prev) => ({
+              ...prev,
+              profiles: nextState.profiles,
+            }))
+          }
+          onDeleteProfile={(profileId) =>
+            onUpdateState((prev) => {
+              if (prev.profiles.length <= 1) return prev;
+              const remaining = prev.profiles.filter((x) => x.id !== profileId);
+              return {
+                ...prev,
+                profiles: remaining,
+                activeProfileId:
+                  prev.activeProfileId === profileId ? remaining[0].id : prev.activeProfileId,
+              };
+            })
+          }
+        />
+      )}
+
       {avatarTarget && (
         <div className="q-modal-backdrop" onClick={() => setAvatarTargetId(null)}>
           <div className="q-modal" onClick={(e) => e.stopPropagation()}>

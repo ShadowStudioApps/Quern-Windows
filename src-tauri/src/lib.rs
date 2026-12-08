@@ -2,14 +2,15 @@ mod account;
 mod addons;
 mod crypto;
 mod mpv_player;
+mod pin;
 mod plugins;
 mod stability;
 mod sync;
 
 use account::{load_session, sign_in_email_password, PublicAccountState, SUPABASE_URL};
 use sync::{
-    clear_tombstones_for_live_items, delete_account_remote, push_pending_sections_locked,
-    record_favorite_deletion as sync_record_favorite_deletion,
+    clear_tombstones_for_live_items, delete_account_remote, mark_profile_pin_dirty,
+    push_pending_sections_locked, record_favorite_deletion as sync_record_favorite_deletion,
     record_plugin_repo_deletion as sync_record_plugin_repo_deletion,
     record_progress_deletions as sync_record_progress_deletions, sign_out_with_flush,
     sync_all_two_way_locked,
@@ -68,6 +69,9 @@ pub struct UserProfile {
     pub background_key: Option<String>,
     #[serde(default)]
     pub background_url: Option<String>,
+    /// Salted PBKDF2-HMAC-SHA256 hash (`pbkdf2v1:...`) only; never a raw PIN.
+    #[serde(default)]
+    pub pin_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,6 +325,7 @@ impl Default for DesktopState {
                 avatar_url: None,
                 background_key: Some("crystal_onyx".to_string()),
                 background_url: None,
+                pin_code: None,
             }],
             addons: Vec::new(),
             hidden_catalog_keys: Vec::new(),
@@ -399,6 +404,14 @@ fn read_state_from_disk() -> DesktopState {
                     addon.supports_subtitles = true;
                 }
             }
+            // Fail closed: strip any non-hashed PIN value so a raw PIN never survives on disk
+            for p in &mut parsed.profiles {
+                if let Some(ref code) = p.pin_code {
+                    if !pin::is_hashed(code) {
+                        p.pin_code = None;
+                    }
+                }
+            }
             return parsed;
         }
     }
@@ -442,14 +455,147 @@ fn load_desktop_state() -> DesktopState {
     read_state_from_disk()
 }
 
+/// P1: Never trust `pin_code` sent from the frontend.
+/// For every profile already on disk, keep its existing valid disk hash; new profiles start with `None`.
+fn preserve_disk_profile_pins(disk_state: &DesktopState, next_state: &mut DesktopState) {
+    let disk_pins: HashMap<&str, String> = disk_state
+        .profiles
+        .iter()
+        .filter_map(|p| {
+            let h = p.pin_code.as_deref()?;
+            if pin::is_hashed(h) {
+                Some((p.id.as_str(), h.to_string()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for p in &mut next_state.profiles {
+        p.pin_code = disk_pins.get(p.id.as_str()).cloned();
+    }
+}
+
 #[tauri::command]
-async fn save_desktop_state(state: DesktopState) -> Result<(), String> {
+async fn save_desktop_state(mut state: DesktopState) -> Result<(), String> {
     let _guard = state_lock().lock().await;
+    let disk = read_state_from_disk();
+    preserve_disk_profile_pins(&disk, &mut state);
     let dir = state_dir();
     if load_session(&dir).is_some() {
         clear_tombstones_for_live_items(&dir, &state);
     }
     write_state_to_disk(&state)
+}
+
+#[tauri::command]
+async fn profile_set_pin(
+    profile_id: String,
+    new_pin: String,
+    current_pin: Option<String>,
+) -> Result<DesktopState, String> {
+    if !pin::is_valid_raw_pin(&new_pin) {
+        return Err("PIN must be 4 digits".to_string());
+    }
+    let existing_hash = {
+        let _guard = state_lock().lock().await;
+        let state = read_state_from_disk();
+        let profile = state
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found".to_string())?;
+        profile.pin_code.clone().filter(|h| pin::is_hashed(h))
+    };
+
+    if let Some(stored) = existing_hash {
+        let cur = current_pin.ok_or_else(|| "Current PIN is required".to_string())?;
+        let ok = tokio::task::spawn_blocking(move || pin::verify_pin(&cur, &stored))
+            .await
+            .map_err(|e| format!("PIN check failed: {e}"))?;
+        if !ok {
+            return Err("Incorrect current PIN".to_string());
+        }
+    }
+
+    let new_hash = tokio::task::spawn_blocking(move || pin::hash_pin(&new_pin))
+        .await
+        .map_err(|e| format!("PIN hash task failed: {e}"))??;
+
+    let _guard = state_lock().lock().await;
+    let mut state = read_state_from_disk();
+    let profile = state
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == profile_id)
+        .ok_or_else(|| "Profile not found".to_string())?;
+    profile.pin_code = Some(new_hash);
+    write_state_to_disk(&state)?;
+    let dir = state_dir();
+    if load_session(&dir).is_some() {
+        mark_profile_pin_dirty(&dir, &profile_id);
+    }
+    Ok(state)
+}
+
+#[tauri::command]
+async fn profile_remove_pin(
+    profile_id: String,
+    current_pin: String,
+) -> Result<DesktopState, String> {
+    let existing_hash = {
+        let _guard = state_lock().lock().await;
+        let state = read_state_from_disk();
+        let profile = state
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| "Profile not found".to_string())?;
+        profile.pin_code.clone().filter(|h| pin::is_hashed(h))
+    };
+
+    let Some(stored) = existing_hash else {
+        return Err("Profile does not have a PIN".to_string());
+    };
+    let ok = tokio::task::spawn_blocking(move || pin::verify_pin(&current_pin, &stored))
+        .await
+        .map_err(|e| format!("PIN check failed: {e}"))?;
+    if !ok {
+        return Err("Incorrect current PIN".to_string());
+    }
+
+    let _guard = state_lock().lock().await;
+    let mut state = read_state_from_disk();
+    let profile = state
+        .profiles
+        .iter_mut()
+        .find(|p| p.id == profile_id)
+        .ok_or_else(|| "Profile not found".to_string())?;
+    profile.pin_code = None;
+    write_state_to_disk(&state)?;
+    let dir = state_dir();
+    if load_session(&dir).is_some() {
+        mark_profile_pin_dirty(&dir, &profile_id);
+    }
+    Ok(state)
+}
+
+#[tauri::command]
+async fn profile_verify_pin(profile_id: String, raw_pin: String) -> Result<bool, String> {
+    let existing_hash = {
+        let _guard = state_lock().lock().await;
+        let state = read_state_from_disk();
+        state
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .and_then(|p| p.pin_code.clone())
+    };
+    let Some(stored) = existing_hash else {
+        return Ok(false);
+    };
+    tokio::task::spawn_blocking(move || pin::verify_pin(&raw_pin, &stored))
+        .await
+        .map_err(|e| format!("PIN check failed: {e}"))
 }
 
 #[tauri::command]
@@ -1168,6 +1314,15 @@ async fn import_state_backup(json: String) -> Result<DesktopState, String> {
         parsed.active_profile_id = parsed.profiles[0].id.clone();
     }
     let _guard = state_lock().lock().await;
+    // Strip any invalid/unhashed PIN from imported backup; keep only valid PBKDF2 hashes
+    // (the user explicitly confirmed importing this backup file).
+    for p in &mut parsed.profiles {
+        if let Some(ref code) = p.pin_code {
+            if !pin::is_hashed(code) {
+                p.pin_code = None;
+            }
+        }
+    }
     write_state_to_disk(&parsed)?;
     Ok(parsed)
 }
@@ -1193,6 +1348,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_desktop_state,
             save_desktop_state,
+            profile_set_pin,
+            profile_remove_pin,
+            profile_verify_pin,
             record_favorite_deletion,
             record_progress_deletions,
             record_plugin_repo_deletion,
@@ -1309,5 +1467,40 @@ mod external_player_tests {
         assert!(build_external_launch_plan("file:///C:/Windows/calc.exe", "T", None, None, None).is_err());
         assert!(build_external_launch_plan("javascript:alert(1)", "T", None, None, None).is_err());
         assert!(build_external_launch_plan("https://example.com/a\ncalc.exe", "T", None, None, None).is_err());
+    }
+
+    #[test]
+    fn p1_save_desktop_state_ignores_frontend_pin_code() {
+        let salt = [0x44u8; 16];
+        let disk_hash = pin::hash_pin_with_salt("1357", &salt, pin::ITERATIONS).unwrap();
+        let forged_hash = pin::hash_pin_with_salt("9999", &salt, pin::ITERATIONS).unwrap();
+
+        let mut disk = DesktopState::default();
+        disk.profiles[0].pin_code = Some(disk_hash.clone());
+
+        // Case 1: frontend tries to clear PIN by sending pin_code = None
+        let mut from_fe_clear = DesktopState::default();
+        from_fe_clear.profiles[0].name = "Renamed".to_string();
+        from_fe_clear.profiles[0].pin_code = None;
+        preserve_disk_profile_pins(&disk, &mut from_fe_clear);
+        assert_eq!(from_fe_clear.profiles[0].name, "Renamed");
+        assert_eq!(from_fe_clear.profiles[0].pin_code.as_deref(), Some(disk_hash.as_str()));
+
+        // Case 2: frontend sends a different hash on existing profile AND a forged hash on new profile
+        let mut from_fe_forge = DesktopState::default();
+        from_fe_forge.profiles[0].pin_code = Some(forged_hash.clone());
+        from_fe_forge.profiles.push(UserProfile {
+            id: "new_prof".to_string(),
+            name: "New".to_string(),
+            avatar_color_hex: 0xFF000000,
+            avatar_key: None,
+            avatar_url: None,
+            background_key: None,
+            background_url: None,
+            pin_code: Some(forged_hash),
+        });
+        preserve_disk_profile_pins(&disk, &mut from_fe_forge);
+        assert_eq!(from_fe_forge.profiles[0].pin_code.as_deref(), Some(disk_hash.as_str()));
+        assert_eq!(from_fe_forge.profiles[1].pin_code, None);
     }
 }

@@ -4,6 +4,7 @@ use crate::account::{
 };
 use crate::addons::{fetch_manifest_with_client, InstalledAddon};
 use crate::crypto::{b64url_decode, decrypt_v1, encrypt_v1};
+use crate::pin;
 use crate::plugins::{fetch_and_validate_repo_manifest, PluginItem, PluginRepository};
 use crate::{DesktopState, FavoriteItem, HomeCollection, UserProfile, WatchProgressItem};
 use futures::future::join_all;
@@ -27,6 +28,7 @@ pub const ACTIVE_SECTIONS: &[(&str, bool)] = &[
     ("settings", false),
     ("settings_desktop", false),
     ("profiles", false),
+    ("secrets", true),
     ("favorites", false),
     ("progress", true),
 ];
@@ -75,6 +77,14 @@ pub struct SyncMeta {
     pub last_synced_theme: Option<String>,
     #[serde(default)]
     pub last_synced_language: Option<String>,
+    /// True once an existing remote `secrets` row has been pulled and decoded successfully.
+    /// P4: Windows NEVER creates a new `secrets` row and NEVER pushes until `secrets_pulled == true`.
+    #[serde(default)]
+    pub secrets_pulled: bool,
+    /// P2: Per-profile dirty PIN changes (`profileId -> changedAtMs`).
+    /// On a `secrets` pull, dirty profile IDs keep their local PIN while non-dirty profiles take remote.
+    #[serde(default)]
+    pub dirty_pin_profiles: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +158,13 @@ pub fn prune_tombstones(meta: &mut SyncMeta, now: u64) {
 // =========================================================================
 // Explicit Deletion Tombstones (B2: never infer tombstones by diffing disk)
 // =========================================================================
+
+pub fn mark_profile_pin_dirty(config_dir: &PathBuf, profile_id: &str) {
+    let mut meta = load_sync_meta(config_dir);
+    meta.dirty_pin_profiles
+        .insert(profile_id.to_string(), now_ms());
+    let _ = save_sync_meta(config_dir, &meta);
+}
 
 pub fn record_favorite_deletion(
     config_dir: &PathBuf,
@@ -679,6 +696,35 @@ pub fn build_device_payload(app_version: &str, now: u64) -> Value {
     })
 }
 
+/// Builds the `secrets` payload by cloning every existing remote field byte-for-byte
+/// (debrid, servers, tmdb, trakt, and any unknown keys) and rewriting ONLY `profilePins`.
+pub fn build_secrets_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+    let mut root = base_object(prev_raw);
+    if !root.contains_key("formatVersion") {
+        root.insert("formatVersion".into(), json!(1));
+    }
+    let mut pins_vec: Vec<(&str, &str)> = state
+        .profiles
+        .iter()
+        .filter_map(|p| {
+            let code = p.pin_code.as_deref()?;
+            if pin::is_hashed(code) {
+                Some((p.id.as_str(), code))
+            } else {
+                None
+            }
+        })
+        .collect();
+    pins_vec.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut pins_obj = Map::new();
+    for (pid, hash) in pins_vec {
+        pins_obj.insert(pid.to_string(), Value::String(hash.to_string()));
+    }
+    root.insert("profilePins".into(), Value::Object(pins_obj));
+    Value::Object(root)
+}
+
 pub fn build_section_payload(
     section: &str,
     state: &DesktopState,
@@ -689,6 +735,7 @@ pub fn build_section_payload(
     match section {
         "addons" => Some(build_addons_payload(state, prev)),
         "profiles" => Some(build_profiles_payload(state, prev)),
+        "secrets" => Some(build_secrets_payload(state, prev)),
         "favorites" => Some(build_favorites_payload(state, meta, prev, now)),
         "progress" => Some(build_progress_payload(state, meta, prev, now)),
         "collections" => Some(build_collections_payload(state, prev)),
@@ -952,6 +999,11 @@ pub fn apply_resolved_section_to_state(
             match section.as_str() {
                 "profiles" => {
                     if let Some(arr) = raw["profiles"].as_array() {
+                        let existing_pins: HashMap<String, Option<String>> = state
+                            .profiles
+                            .iter()
+                            .map(|p| (p.id.clone(), p.pin_code.clone()))
+                            .collect();
                         let parsed: Vec<UserProfile> = arr
                             .iter()
                             .filter_map(|p| {
@@ -960,6 +1012,11 @@ pub fn apply_resolved_section_to_state(
                                 if id.is_empty() || name.is_empty() {
                                     return None;
                                 }
+                                let kept_pin = existing_pins
+                                    .get(&id)
+                                    .cloned()
+                                    .flatten()
+                                    .filter(|h| pin::is_hashed(h));
                                 Some(UserProfile {
                                     id,
                                     name,
@@ -974,6 +1031,7 @@ pub fn apply_resolved_section_to_state(
                                         .as_str()
                                         .filter(|u| u.to_lowercase().starts_with("https://"))
                                         .map(|s| s.to_string()),
+                                    pin_code: kept_pin,
                                 })
                             })
                             .collect();
@@ -981,6 +1039,31 @@ pub fn apply_resolved_section_to_state(
                             state.profiles = parsed;
                             if !state.profiles.iter().any(|p| p.id == state.active_profile_id) {
                                 state.active_profile_id = state.profiles[0].id.clone();
+                            }
+                        }
+                    }
+                }
+                "secrets" => {
+                    meta.secrets_pulled = true;
+                    if let Some(pins_obj) = raw["profilePins"].as_object() {
+                        for profile in &mut state.profiles {
+                            // P2: Preserve pending local PIN changes (set, change, or removal)
+                            // for dirty profile IDs; apply remote values for non-dirty profiles.
+                            if meta.dirty_pin_profiles.contains_key(&profile.id) {
+                                continue;
+                            }
+                            match pins_obj.get(&profile.id) {
+                                Some(val) => {
+                                    if let Some(s) = val.as_str() {
+                                        if pin::is_hashed(s) {
+                                            profile.pin_code = Some(s.trim().to_string());
+                                        }
+                                        // Bad/unhashed value: ignore this entry (fail closed)
+                                    }
+                                }
+                                None => {
+                                    profile.pin_code = None;
+                                }
                             }
                         }
                     }
@@ -1471,6 +1554,22 @@ pub async fn push_section_with_conflict_retry(
     meta: &mut SyncMeta,
     now: u64,
 ) -> Result<PushSectionResult, String> {
+    // P2 & P4: Never create a `secrets` row and never push unless an existing remote
+    // `secrets` row was pulled successfully AND at least one profile PIN is dirty locally.
+    if section == "secrets" {
+        let rev = meta.revisions.get("secrets").copied().unwrap_or(0);
+        if !meta.secrets_pulled || rev <= 0 || meta.dirty_pin_profiles.is_empty() {
+            return Ok(PushSectionResult {
+                pushed: false,
+                remote_merged: None,
+            });
+        }
+    }
+    let pushed_dirty_pins: HashMap<String, u64> = if section == "secrets" {
+        meta.dirty_pin_profiles.clone()
+    } else {
+        HashMap::new()
+    };
     let Some(local_payload) = build_section_payload(section, state, meta, now) else {
         return Ok(PushSectionResult {
             pushed: false,
@@ -1507,6 +1606,12 @@ pub async fn push_section_with_conflict_retry(
             if section == "settings" {
                 meta.last_synced_theme = Some(state.theme.clone());
                 meta.last_synced_language = Some(state.language.clone());
+            } else if section == "secrets" {
+                for (pid, pushed_ts) in &pushed_dirty_pins {
+                    if meta.dirty_pin_profiles.get(pid).copied().unwrap_or(0) <= *pushed_ts {
+                        meta.dirty_pin_profiles.remove(pid);
+                    }
+                }
             }
             return Ok(PushSectionResult {
                 pushed: true,
@@ -1562,6 +1667,12 @@ pub async fn push_section_with_conflict_retry(
                     if section == "settings" {
                         meta.last_synced_theme = Some(state.theme.clone());
                         meta.last_synced_language = Some(state.language.clone());
+                    } else if section == "secrets" {
+                        for (pid, pushed_ts) in &pushed_dirty_pins {
+                            if meta.dirty_pin_profiles.get(pid).copied().unwrap_or(0) <= *pushed_ts {
+                                meta.dirty_pin_profiles.remove(pid);
+                            }
+                        }
                     }
                     Ok(PushSectionResult {
                         pushed: true,
@@ -1641,15 +1752,26 @@ pub async fn sync_all_two_way_locked(
             meta.plugin_tombstones.clear();
             meta.last_synced_theme = None;
             meta.last_synced_language = None;
+            meta.secrets_pulled = false;
+            meta.dirty_pin_profiles.clear();
         }
         let snapshot = read_disk();
         (session, enc_key, snapshot, meta, now)
     };
 
+    let started_dirty_pins = meta.dirty_pin_profiles.clone();
     // Network I/O outside lock
     let section_keys: Vec<&str> = ACTIVE_SECTIONS.iter().map(|(k, _)| *k).collect();
-    let rows =
+    let mut rows =
         fetch_sections_from(base_url, client, config_dir, &mut session, &section_keys).await?;
+
+    // Order matters: apply `profiles` before `secrets` so PINs always find their profile.
+    rows.sort_by_key(|r| match r["section"].as_str() {
+        Some("profiles") => 0u8,
+        Some("secrets") => 2u8,
+        _ => 1u8,
+    });
+    // P4: Do NOT set `secrets_pulled = true` when no `secrets` row exists on the server.
 
     let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
     let mut section_errors: Vec<String> = Vec::new();
@@ -1730,6 +1852,11 @@ pub async fn sync_all_two_way_locked(
         apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
     }
     merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
+    for (pid, disk_ts) in &disk_meta.dirty_pin_profiles {
+        if *disk_ts > started_dirty_pins.get(pid).copied().unwrap_or(0) {
+            meta.dirty_pin_profiles.insert(pid.clone(), *disk_ts);
+        }
+    }
     latest.last_sync_at = now;
     save_sync_meta(config_dir, &meta)?;
     write_disk(&latest)?;
@@ -1762,6 +1889,7 @@ pub async fn push_pending_sections_locked(
         (session, enc_key, snapshot, meta, now)
     };
 
+    let started_dirty_pins = meta.dirty_pin_profiles.clone();
     let mut pushed_any = false;
     let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
     let mut section_errors: Vec<String> = Vec::new();
@@ -1804,6 +1932,11 @@ pub async fn push_pending_sections_locked(
         apply_resolved_section_to_state(resolved, &mut latest, &mut meta, now);
     }
     merge_concurrent_disk_tombstones(&disk_meta, &mut meta, &latest, now);
+    for (pid, disk_ts) in &disk_meta.dirty_pin_profiles {
+        if *disk_ts > started_dirty_pins.get(pid).copied().unwrap_or(0) {
+            meta.dirty_pin_profiles.insert(pid.clone(), *disk_ts);
+        }
+    }
     if pushed_any || state_changed {
         latest.last_sync_at = now;
         write_disk(&latest)?;
@@ -2052,6 +2185,7 @@ mod sync_tests {
             avatar_url: None,
             background_key: Some("crystal_sapphire".to_string()),
             background_url: None,
+            pin_code: None,
         }];
         state.favorites = vec![FavoriteItem {
             profile_id: "main".to_string(),
@@ -2717,5 +2851,360 @@ mod sync_tests {
         state.language = "ar".to_string();
         let payload3 = build_settings_payload(&state, &meta, meta.raw_sections.get("settings"));
         assert_eq!(payload3["values"]["language"], "ARABIC");
+    }
+
+    #[test]
+    fn secrets_round_trip_preserves_all_non_pin_fields_unchanged() {
+        let now = 1_750_000_000_000u64;
+        let salt = [0x11u8; 16];
+        let old_hash = pin::hash_pin_with_salt("1111", &salt, pin::ITERATIONS).unwrap();
+        let new_hash = pin::hash_pin_with_salt("9876", &salt, pin::ITERATIONS).unwrap();
+
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "debrid": { "torbox": { "apiKey": "tb_sample_key", "enabled": true } },
+            "servers": [{ "id": "srv1", "type": "jellyfin", "url": "https://media.example.invalid", "token": "tok" }],
+            "tmdb": { "apiKey": "tmdb_user_key", "enabled": true },
+            "trakt": { "clientId": "cid", "accessToken": "at", "refreshToken": "rt" },
+            "futureUnknownSection": { "nested": [1, 2, 3], "flag": true },
+            "profilePins": {
+                "main": old_hash
+            }
+        });
+
+        let mut state = DesktopState::default();
+        let mut meta = SyncMeta::default();
+        apply_resolved_section_to_state(
+            ResolvedRemoteSection::Generic {
+                section: "secrets".to_string(),
+                raw: remote_secrets.clone(),
+            },
+            &mut state,
+            &mut meta,
+            now,
+        );
+        assert!(meta.secrets_pulled);
+        assert_eq!(state.profiles[0].pin_code.as_deref(), Some(old_hash.as_str()));
+
+        // Change PIN locally and rebuild `secrets` payload
+        state.profiles[0].pin_code = Some(new_hash.clone());
+        let rebuilt = build_secrets_payload(&state, meta.raw_sections.get("secrets"));
+
+        // Every non-PIN field must match remote byte-for-byte
+        assert_eq!(rebuilt["debrid"], remote_secrets["debrid"]);
+        assert_eq!(rebuilt["servers"], remote_secrets["servers"]);
+        assert_eq!(rebuilt["tmdb"], remote_secrets["tmdb"]);
+        assert_eq!(rebuilt["trakt"], remote_secrets["trakt"]);
+        assert_eq!(rebuilt["futureUnknownSection"], remote_secrets["futureUnknownSection"]);
+        assert_eq!(rebuilt["formatVersion"], remote_secrets["formatVersion"]);
+        // Only profilePins changed
+        assert_eq!(rebuilt["profilePins"]["main"], new_hash);
+    }
+
+    #[test]
+    fn secrets_pull_ignores_bad_pin_hashes() {
+        let now = 1_750_000_000_000u64;
+        let salt = [0x22u8; 16];
+        let valid_hash = pin::hash_pin_with_salt("2468", &salt, pin::ITERATIONS).unwrap();
+
+        let mut state = DesktopState::default();
+        state.profiles.push(UserProfile {
+            id: "guest".to_string(),
+            name: "Guest".to_string(),
+            avatar_color_hex: 0xFF123456,
+            avatar_key: None,
+            avatar_url: None,
+            background_key: None,
+            background_url: None,
+            pin_code: None,
+        });
+        let mut meta = SyncMeta::default();
+
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "profilePins": {
+                "main": "1234",
+                "guest": valid_hash
+            }
+        });
+        apply_resolved_section_to_state(
+            ResolvedRemoteSection::Generic {
+                section: "secrets".to_string(),
+                raw: remote_secrets,
+            },
+            &mut state,
+            &mut meta,
+            now,
+        );
+
+        // Plaintext "1234" must be ignored; valid PBKDF2 hash is accepted
+        assert_eq!(state.profiles[0].pin_code, None);
+        assert_eq!(state.profiles[1].pin_code.as_deref(), Some(valid_hash.as_str()));
+    }
+
+    #[tokio::test]
+    async fn secrets_push_requires_prior_pull_and_only_touches_profile_pins() {
+        let dir = temp_dir("secrets_push_guard");
+        let enc_key = [77u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        let salt = [0x33u8; 16];
+        let new_hash = pin::hash_pin_with_salt("5555", &salt, pin::ITERATIONS).unwrap();
+        let mut state = DesktopState::default();
+        state.profiles[0].pin_code = Some(new_hash.clone());
+        let mut meta = load_sync_meta(&dir);
+        meta.dirty_pin_profiles.insert("main".to_string(), 1_750_000_000_000);
+        meta.secrets_pulled = false; // NEVER pulled secrets!
+
+        let client = Client::new();
+        let mut sess = session.clone();
+        // Must NOT push when secrets_pulled == false (even if base_url is unreachable)
+        let res_blocked = push_section_with_conflict_retry(
+            "http://127.0.0.1:1",
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_000_000u64,
+        )
+        .await
+        .expect("should skip push cleanly without network");
+        assert!(!res_blocked.pushed);
+        assert!(
+            meta.dirty_pin_profiles.contains_key("main"),
+            "dirty profile id stays set until a pull + push succeeds"
+        );
+
+        // Now simulate a prior pull with debrid/tmdb/trakt + push with fake server
+        let original_secrets = json!({
+            "formatVersion": 1,
+            "debrid": { "realDebrid": { "token": "rd_secret" } },
+            "tmdb": { "apiKey": "tmdb_secret" },
+            "profilePins": {}
+        });
+        meta.raw_sections.insert("secrets".to_string(), original_secrets.clone());
+        meta.revisions.insert("secrets".to_string(), 3);
+        meta.secrets_pulled = true;
+
+        let captured_body = Arc::new(StdMutex::new(String::new()));
+        let captured_srv = captured_body.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                *captured_srv.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+                let resp_body = serde_json::to_string(&json!([{"revision": 4}])).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let res_ok = push_section_with_conflict_retry(
+            &format!("http://{addr}"),
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_000_500u64,
+        )
+        .await
+        .expect("secrets push should succeed");
+        assert!(res_ok.pushed);
+        assert!(meta.dirty_pin_profiles.is_empty());
+        assert_eq!(meta.revisions.get("secrets").copied(), Some(4));
+
+        // Decrypt the pushed payload and verify ONLY profilePins changed
+        let req_raw = captured_body.lock().unwrap().clone();
+        let json_body_str = req_raw.split("\r\n\r\n").nth(1).unwrap();
+        let req_json: Value = serde_json::from_str(json_body_str).unwrap();
+        assert_eq!(req_json["encrypted"], true);
+        let blob = req_json["payload"].as_str().unwrap();
+        assert!(blob.starts_with("v1."));
+        let decrypted: Value = serde_json::from_str(&decrypt_v1(blob, &enc_key).unwrap()).unwrap();
+        assert_eq!(decrypted["debrid"], original_secrets["debrid"]);
+        assert_eq!(decrypted["tmdb"], original_secrets["tmdb"]);
+        assert_eq!(decrypted["profilePins"]["main"], new_hash);
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p2_dirty_pin_survives_newer_remote_secrets_pull_and_non_dirty_takes_remote() {
+        let now = 1_750_000_000_000u64;
+        let salt = [0x55u8; 16];
+        let local_main_hash = pin::hash_pin_with_salt("1111", &salt, pin::ITERATIONS).unwrap();
+        let remote_main_hash = pin::hash_pin_with_salt("2222", &salt, pin::ITERATIONS).unwrap();
+        let remote_guest_hash = pin::hash_pin_with_salt("3333", &salt, pin::ITERATIONS).unwrap();
+        let remote_removed_hash = pin::hash_pin_with_salt("4444", &salt, pin::ITERATIONS).unwrap();
+
+        let mut state = DesktopState::default();
+        state.profiles[0].pin_code = Some(local_main_hash.clone());
+        state.profiles.push(UserProfile {
+            id: "guest".to_string(),
+            name: "Guest".to_string(),
+            avatar_color_hex: 0xFF111111,
+            avatar_key: None,
+            avatar_url: None,
+            background_key: None,
+            background_url: None,
+            pin_code: None,
+        });
+        state.profiles.push(UserProfile {
+            id: "removed".to_string(),
+            name: "Removed".to_string(),
+            avatar_color_hex: 0xFF222222,
+            avatar_key: None,
+            avatar_url: None,
+            background_key: None,
+            background_url: None,
+            pin_code: None, // Locally removed PIN
+        });
+
+        let mut meta = SyncMeta::default();
+        // Mark "main" (local change) and "removed" (local removal) dirty; "guest" is NOT dirty
+        meta.dirty_pin_profiles.insert("main".to_string(), now - 1000);
+        meta.dirty_pin_profiles.insert("removed".to_string(), now - 500);
+
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "trakt": { "accessToken": "fresh_trakt_token" },
+            "profilePins": {
+                "main": remote_main_hash,
+                "guest": remote_guest_hash,
+                "removed": remote_removed_hash
+            }
+        });
+
+        apply_resolved_section_to_state(
+            ResolvedRemoteSection::Generic {
+                section: "secrets".to_string(),
+                raw: remote_secrets,
+            },
+            &mut state,
+            &mut meta,
+            now,
+        );
+
+        // Dirty "main" keeps local hash; non-dirty "guest" takes remote hash; dirty "removed" stays None
+        assert_eq!(state.profiles[0].pin_code.as_deref(), Some(local_main_hash.as_str()));
+        assert_eq!(state.profiles[1].pin_code.as_deref(), Some(remote_guest_hash.as_str()));
+        assert_eq!(state.profiles[2].pin_code, None);
+
+        // Rebuilt payload preserves fresh remote trakt token, pushes local "main" + remote "guest", omits "removed"
+        let rebuilt = build_secrets_payload(&state, meta.raw_sections.get("secrets"));
+        assert_eq!(rebuilt["trakt"]["accessToken"], "fresh_trakt_token");
+        assert_eq!(rebuilt["profilePins"]["main"], local_main_hash);
+        assert_eq!(rebuilt["profilePins"]["guest"], remote_guest_hash);
+        assert!(rebuilt["profilePins"].get("removed").is_none());
+    }
+
+    #[tokio::test]
+    async fn p4_no_remote_secrets_row_never_creates_or_pushes_secrets() {
+        let dir = temp_dir("p4_no_secrets_row");
+        let enc_key = [88u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        let salt = [0x66u8; 16];
+        let local_hash = pin::hash_pin_with_salt("7777", &salt, pin::ITERATIONS).unwrap();
+        let disk_state_path = dir.join("desktop_state.json");
+        let mut initial = DesktopState::default();
+        initial.profiles[0].pin_code = Some(local_hash.clone());
+        fs::write(&disk_state_path, serde_json::to_string(&initial).unwrap()).unwrap();
+
+        let mut meta = load_sync_meta(&dir);
+        meta.sync_user_id = session.user_id.clone();
+        meta.dirty_pin_profiles.insert("main".to_string(), now_ms());
+        // Pre-seed hashes for all non-secrets sections so only secrets could possibly attempt a push
+        let now = now_ms();
+        for &(sec, _) in ACTIVE_SECTIONS {
+            if sec != "secrets" {
+                meta.revisions.insert(sec.to_string(), 1);
+                if let Some(p) = build_section_payload(sec, &initial, &meta, now) {
+                    meta.hashes.insert(sec.to_string(), hash_json(&p));
+                }
+            }
+        }
+        save_sync_meta(&dir, &meta).unwrap();
+
+        let secrets_write_attempted = Arc::new(StdMutex::new(false));
+        let swa_srv = secrets_write_attempted.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if (first_line.starts_with("POST ") || first_line.starts_with("PATCH "))
+                    && req.contains("\"section\":\"secrets\"")
+                {
+                    *swa_srv.lock().unwrap() = true;
+                }
+                let resp_body = if first_line.starts_with("GET ") {
+                    // Server has NO `secrets` row
+                    "[]".to_string()
+                } else {
+                    // device_<id> upsert returns 200
+                    "[]".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let state_lock = Arc::new(AsyncMutex::new(()));
+        let path_r = disk_state_path.clone();
+        let path_w = disk_state_path.clone();
+        let client = Client::new();
+        let outcome = sync_all_two_way_locked(
+            &format!("http://{addr}"),
+            &client,
+            &dir,
+            "1.12.0",
+            &state_lock,
+            move || serde_json::from_str(&fs::read_to_string(&path_r).unwrap()).unwrap(),
+            move |st| {
+                fs::write(&path_w, serde_json::to_string(st).unwrap()).map_err(|e| e.to_string())
+            },
+        )
+        .await
+        .expect("sync should complete");
+
+        assert!(
+            !*secrets_write_attempted.lock().unwrap(),
+            "must NEVER create or push secrets when no remote secrets row exists"
+        );
+        let after_meta = load_sync_meta(&dir);
+        assert!(!after_meta.secrets_pulled);
+        assert!(after_meta.dirty_pin_profiles.contains_key("main"));
+        assert_eq!(outcome.state.profiles[0].pin_code.as_deref(), Some(local_hash.as_str()));
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

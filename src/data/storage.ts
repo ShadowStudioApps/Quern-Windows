@@ -66,6 +66,38 @@ export async function saveDesktopState(state: DesktopState): Promise<void> {
   }
 }
 
+export async function profileSetPin(
+  profileId: string,
+  newPin: string,
+  currentPin?: string
+): Promise<DesktopState> {
+  const res = await invoke<DesktopState>("profile_set_pin", {
+    profileId,
+    newPin,
+    currentPin: currentPin ?? null,
+  });
+  return normalizeLoadedState(res);
+}
+
+export async function profileRemovePin(
+  profileId: string,
+  currentPin: string
+): Promise<DesktopState> {
+  const res = await invoke<DesktopState>("profile_remove_pin", {
+    profileId,
+    currentPin,
+  });
+  return normalizeLoadedState(res);
+}
+
+export async function profileVerifyPin(
+  profileId: string,
+  rawPin: string
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("profile_verify_pin", { profileId, rawPin });
+}
+
 export async function recordFavoriteDeletion(
   profileId: string,
   contentId: string,

@@ -204,6 +204,28 @@ export interface QuernStrings {
   deleteAccountStep2Body: string;
   deleteAccountContinueBtn: string;
   deleteAccountConfirmBtn: string;
+  pinLockedLabel: string;
+  pinEnterSubtitle: string;
+  pinWrongError: string;
+  pinLockedOutPrefix: string;
+  pinSetBtn: string;
+  pinChangeBtn: string;
+  pinRemoveBtn: string;
+  pinCurrentSubtitle: string;
+  pinNewSubtitle: string;
+  pinConfirmSubtitle: string;
+  pinMismatchError: string;
+  pinSectionTitle: string;
+  pinEnabledDesc: string;
+  pinDisabledDesc: string;
+  editProfileTitle: string;
+  editProfilesBtn: string;
+  doneEditingBtn: string;
+  ringColorLabel: string;
+  saveChangesBtn: string;
+  deleteProfileBtn: string;
+  deleteProfileConfirmTitle: string;
+  deleteProfileConfirmBody: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -433,6 +455,28 @@ export const STRINGS: Record<Lang, QuernStrings> = {
       "This action cannot be undone. Are you sure you want to permanently delete your Quern account and clear local data?",
     deleteAccountContinueBtn: "Continue",
     deleteAccountConfirmBtn: "Delete Permanently",
+    pinLockedLabel: "PIN Locked",
+    pinEnterSubtitle: "Enter 4-digit PIN to unlock this profile",
+    pinWrongError: "Incorrect PIN. Try again.",
+    pinLockedOutPrefix: "Too many wrong attempts. Try again in",
+    pinSetBtn: "Set PIN",
+    pinChangeBtn: "Change PIN",
+    pinRemoveBtn: "Remove PIN",
+    pinCurrentSubtitle: "Enter current 4-digit PIN",
+    pinNewSubtitle: "Choose a new 4-digit PIN",
+    pinConfirmSubtitle: "Re-enter new 4-digit PIN to confirm",
+    pinMismatchError: "PINs do not match. Try again.",
+    pinSectionTitle: "Profile PIN",
+    pinEnabledDesc: "PIN required on every app launch and when switching to this profile.",
+    pinDisabledDesc: "No PIN set. Anyone on this PC can open this profile.",
+    editProfileTitle: "Edit Profile",
+    editProfilesBtn: "Edit Profiles",
+    doneEditingBtn: "Done Editing",
+    ringColorLabel: "Avatar Ring Color",
+    saveChangesBtn: "Save Changes",
+    deleteProfileBtn: "Delete Profile",
+    deleteProfileConfirmTitle: "Delete this profile?",
+    deleteProfileConfirmBody: "This removes the profile from your account. Watch history and favorites for it will no longer appear.",
   },
   ar: {
     brand: "QUERN",
@@ -660,5 +704,27 @@ export const STRINGS: Record<Lang, QuernStrings> = {
       "لا يمكن التراجع عن هذا الإجراء. هل أنت متأكد من حذف حسابك نهائياً ومسح البيانات المحلية؟",
     deleteAccountContinueBtn: "متابعة",
     deleteAccountConfirmBtn: "حذف نهائي",
+    pinLockedLabel: "محمي برمز PIN",
+    pinEnterSubtitle: "أدخل رمز PIN المكوّن من 4 أرقام لفتح هذا البروفايل",
+    pinWrongError: "رمز PIN غير صحيح. حاول مجدداً.",
+    pinLockedOutPrefix: "محاولات خاطئة كثيرة. حاول مجدداً بعد",
+    pinSetBtn: "تعيين PIN",
+    pinChangeBtn: "تغيير PIN",
+    pinRemoveBtn: "إزالة PIN",
+    pinCurrentSubtitle: "أدخل رمز PIN الحالي (4 أرقام)",
+    pinNewSubtitle: "اختر رمز PIN جديداً (4 أرقام)",
+    pinConfirmSubtitle: "أعد إدخال رمز PIN الجديد للتأكيد",
+    pinMismatchError: "الرمزان غير متطابقين. حاول مجدداً.",
+    pinSectionTitle: "رمز PIN للبروفايل",
+    pinEnabledDesc: "يُطلب الرمز عند كل تشغيل للتطبيق وعند التبديل إلى هذا البروفايل.",
+    pinDisabledDesc: "لا يوجد رمز PIN. يمكن لأي شخص على هذا الجهاز فتح البروفايل.",
+    editProfileTitle: "تعديل البروفايل",
+    editProfilesBtn: "تعديل البروفايلات",
+    doneEditingBtn: "إنهاء التعديل",
+    ringColorLabel: "لون حلقة الصورة",
+    saveChangesBtn: "حفظ التغييرات",
+    deleteProfileBtn: "حذف البروفايل",
+    deleteProfileConfirmTitle: "حذف هذا البروفايل؟",
+    deleteProfileConfirmBody: "سيتم حذف هذا البروفايل من حسابك ولن تظهر مفضلته أو سجل مشاهدته.",
   },
 };
