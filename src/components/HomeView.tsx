@@ -1,23 +1,34 @@
 import { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Folder,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
   Sparkles,
+  Trash2,
   UserCheck,
 } from "lucide-react";
+import {
+  buildProgressByTitleKey,
+  homeEpisodeTag,
+  latestContinueWatchingCards,
+  resolveHeroResumeState,
+} from "../data/continueWatching";
 import { isFinishedProgress } from "../data/sourceStreamGuard";
 import { QuernStrings } from "../i18n/strings";
 import {
   CatalogRow,
+  CollectionFolder,
   HomeCollection,
   HomePreferences,
   MediaItem,
   WatchProgressItem,
+  resolveDisplayImageUrl,
   upgradeTmdbBackdrop,
 } from "../model/state";
 
@@ -58,6 +69,10 @@ export function HomeView({
   onOpenAddons,
   onRestartNormally,
   onOpenDiagnostics,
+  onBrowseWebdav,
+  onRemoveContinueWatching,
+  onMarkContinueWatchingWatched,
+  onOpenCollectionFolder,
 }: {
   rows: CatalogRow[];
   collections: HomeCollection[];
@@ -75,48 +90,53 @@ export function HomeView({
   onOpenAddons: () => void;
   onRestartNormally?: () => void;
   onOpenDiagnostics?: () => void;
+  onBrowseWebdav?: (serverId: string, serverName: string) => void;
+  onRemoveContinueWatching?: (prog: WatchProgressItem) => void;
+  onMarkContinueWatchingWatched?: (prog: WatchProgressItem) => void;
+  onOpenCollectionFolder?: (folder: CollectionFolder) => void;
 }) {
   const [focusedHero, setFocusedHero] = useState<MediaItem | null>(null);
+  const [cwMenuKey, setCwMenuKey] = useState<string | null>(null);
 
-  // Build pinned collection rows by combining items from their linked catalog folders
+  const folderById = useMemo(() => {
+    const map = new Map<string, CollectionFolder>();
+    for (const col of collections) {
+      for (const f of col.folders) {
+        map.set(`folder_${f.id}`, f);
+      }
+    }
+    return map;
+  }, [collections]);
+
+  // Pinned collection rows display their folders as clickable cards (contents fetched only on click).
   const combinedRows = useMemo(() => {
     const pinnedRows: CatalogRow[] = collections
       .filter((c) => c.pinned && c.folders.length > 0)
-      .map((col) => {
-        const items: MediaItem[] = [];
-        const seen = new Set<string>();
-        for (const folder of col.folders) {
-          const matchingRow = rows.find(
-            (r) =>
-              r.rowId === folder.sourceId ||
-              r.rowId.replace(/:/g, "_") === folder.sourceId.replace(/:/g, "_") ||
-              r.title.toLowerCase() === folder.title.toLowerCase()
-          );
-          if (matchingRow) {
-            for (const it of matchingRow.items) {
-              if (!seen.has(it.id)) {
-                seen.add(it.id);
-                items.push(it);
-              }
-            }
-          }
-        }
-        return {
-          rowId: `collection_${col.id}`,
-          title: col.name,
-          addonName: strings.collectionsTitle,
-          mediaType: "mixed",
-          items,
-        };
-      })
-      .filter((r) => r.items.length > 0);
+      .map((col) => ({
+        rowId: `collection_${col.id}`,
+        title: col.name,
+        addonName: strings.collectionsTitle,
+        mediaType: "mixed",
+        items: col.folders.map((folder) => ({
+          id: `folder_${folder.id}`,
+          mediaType: folder.mediaType || "movie",
+          title: folder.title,
+          posterUrl: folder.image ?? null,
+          backdropUrl: folder.image ?? null,
+          logoUrl: null,
+          year: null,
+          rating: null,
+          description: null,
+          genres: [folder.source],
+        })),
+      }));
 
-    return applyHomeRowOrder([...pinnedRows, ...rows], homeRowOrder);
+    return applyHomeRowOrder([...rows, ...pinnedRows], homeRowOrder);
   }, [rows, collections, homeRowOrder, strings.collectionsTitle]);
 
   const sortedContinueWatching = useMemo(() => {
-    // Filter out finished titles (>= 92%) from Continue Watching
-    const active = continueWatching.filter((cw) => !isFinishedProgress(cw.positionMs, cw.durationMs));
+    // B1: Group ONE card per series (latest updatedAt) & apply WatchedPolicy BEFORE sort
+    const active = latestContinueWatchingCards(continueWatching);
     const list = [...active];
     if (homePrefs.continueWatchingSort === "progress_desc") {
       list.sort((a, b) => {
@@ -131,6 +151,11 @@ export function HomeView({
     }
     return list;
   }, [continueWatching, homePrefs.continueWatchingSort]);
+
+  const progressByTitleKey = useMemo(
+    () => buildProgressByTitleKey(continueWatching),
+    [continueWatching]
+  );
 
   const safeBanner = safeModeActive ? (
     <div className="q-safemode-banner">
@@ -183,9 +208,12 @@ export function HomeView({
     );
   }
 
-  const defaultHero = combinedRows[0]?.items[0] ?? null;
+  const defaultHero = combinedRows.find((r) => !r.rowId.startsWith("collection_"))?.items[0] ?? combinedRows[0]?.items[0] ?? null;
   const hero = homePrefs.showHeroBanner ? focusedHero ?? defaultHero : null;
-  const heroArt = hero ? upgradeTmdbBackdrop(hero.backdropUrl ?? hero.posterUrl, "w1280") : null;
+  const heroResume = hero ? resolveHeroResumeState(hero, progressByTitleKey) : null;
+  const heroArt = hero
+    ? resolveDisplayImageUrl(upgradeTmdbBackdrop(hero.backdropUrl ?? hero.posterUrl, "w1280"))
+    : null;
 
   const baseW =
     homePrefs.cardSize === "compact"
@@ -303,11 +331,32 @@ export function HomeView({
                 {hero.description}
               </p>
             )}
-            <div style={{ display: "flex", gap: 10, paddingTop: 6 }}>
-              <button className="q-btn primary" onClick={() => onSelectMedia(hero)}>
-                <Play size={15} fill="currentColor" />
-                <span>{strings.viewDetailsBtn}</span>
-              </button>
+            <div style={{ display: "flex", gap: 10, paddingTop: 6, flexWrap: "wrap" }}>
+              {heroResume ? (
+                <>
+                  <button
+                    className="q-btn primary"
+                    onClick={() => onResumeProgress(heroResume.progress)}
+                  >
+                    <Play size={15} fill="currentColor" />
+                    <span>
+                      {strings.resumeBtn}
+                      {heroResume.episodeTag ? ` ${heroResume.episodeTag}` : ""}
+                      {heroResume.minutesLeft > 0
+                        ? ` · ${heroResume.minutesLeft} ${strings.heroMinLeft}`
+                        : ""}
+                    </span>
+                  </button>
+                  <button className="q-btn" onClick={() => onSelectMedia(hero)}>
+                    <span>{strings.viewDetailsBtn}</span>
+                  </button>
+                </>
+              ) : (
+                <button className="q-btn primary" onClick={() => onSelectMedia(hero)}>
+                  <Play size={15} fill="currentColor" />
+                  <span>{strings.viewDetailsBtn}</span>
+                </button>
+              )}
               <button className="q-btn" onClick={onRefresh}>
                 <RefreshCw size={15} />
                 <span>{strings.refreshBtn}</span>
@@ -325,72 +374,181 @@ export function HomeView({
           </h2>
           <div style={{ display: "flex", gap: 16, overflowX: "auto", paddingBottom: 8 }}>
             {sortedContinueWatching.map((cw) => {
+              const cardKey = `${cw.profileId}_${cw.contentId}`;
+              const epTag = homeEpisodeTag(cw) ?? cw.episodeLabel;
+              const isNextUp =
+                cw.mediaType === "series" && isFinishedProgress(cw.positionMs, cw.durationMs);
               const pct =
                 cw.durationMs > 0
                   ? Math.min(100, Math.max(3, Math.round((cw.positionMs / cw.durationMs) * 100)))
                   : 0;
+              const menuOpen = cwMenuKey === cardKey;
               return (
-                <button
-                  key={`${cw.profileId}_${cw.contentId}`}
-                  onClick={() => onResumeProgress(cw)}
-                  style={{
-                    position: "relative",
-                    width: 248,
-                    height: 144,
-                    flexShrink: 0,
-                    borderRadius: cornerRadius,
-                    overflow: "hidden",
-                    border: "1px solid var(--q-border)",
-                    background: "#0b0e16",
-                    textAlign: "start",
+                <div
+                  key={cardKey}
+                  style={{ position: "relative", width: 248, flexShrink: 0 }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setCwMenuKey(menuOpen ? null : cardKey);
                   }}
                 >
-                  {(cw.backdropUrl || cw.posterUrl) && (
-                    <img
-                      src={upgradeTmdbBackdrop(cw.backdropUrl ?? cw.posterUrl, "w780") ?? ""}
-                      alt={cw.title}
-                      style={{ width: "100%", height: "100%", objectFit: "cover" }}
-                    />
-                  )}
-                  <div
+                  <button
+                    onClick={() => {
+                      setCwMenuKey(null);
+                      onResumeProgress(cw);
+                    }}
                     style={{
-                      position: "absolute",
-                      inset: 0,
-                      background: "linear-gradient(180deg, transparent 35%, rgba(0,0,0,0.88) 100%)",
-                      display: "flex",
-                      flexDirection: "column",
-                      justifyContent: "flex-end",
-                      padding: "10px 12px 12px",
+                      position: "relative",
+                      width: 248,
+                      height: 144,
+                      borderRadius: cornerRadius,
+                      overflow: "hidden",
+                      border: "1px solid var(--q-border)",
+                      background: "#0b0e16",
+                      textAlign: "start",
+                      display: "block",
                     }}
                   >
-                    <div
-                      style={{
-                        fontSize: 13.5,
-                        fontWeight: 700,
-                        color: "#fff",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      {cw.title}
-                    </div>
-                    {cw.episodeLabel && (
-                      <div style={{ fontSize: 11.5, color: "#cbd5e1" }}>{cw.episodeLabel}</div>
+                    {(cw.backdropUrl || cw.posterUrl) && (
+                      <img
+                        src={resolveDisplayImageUrl(upgradeTmdbBackdrop(cw.backdropUrl ?? cw.posterUrl, "w780")) ?? ""}
+                        alt={cw.title}
+                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                      />
                     )}
                     <div
                       style={{
-                        marginTop: 7,
-                        height: 4,
-                        borderRadius: 999,
-                        background: "rgba(255,255,255,0.22)",
-                        overflow: "hidden",
+                        position: "absolute",
+                        inset: 0,
+                        background: "linear-gradient(180deg, transparent 35%, rgba(0,0,0,0.88) 100%)",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent: "flex-end",
+                        padding: "10px 12px 12px",
                       }}
                     >
-                      <div style={{ width: `${pct}%`, height: "100%", background: "var(--q-focus-ring)" }} />
+                      <div
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: 700,
+                          color: "#fff",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {cw.title}
+                      </div>
+                      {(epTag || isNextUp) && (
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "#cbd5e1" }}>
+                          {epTag && <span>{epTag}</span>}
+                          {isNextUp && (
+                            <span
+                              style={{
+                                padding: "1px 6px",
+                                borderRadius: 999,
+                                background: "rgba(59,130,246,0.28)",
+                                color: "#bfdbfe",
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {strings.cwNextUpBadge}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div
+                        style={{
+                          marginTop: 7,
+                          height: 4,
+                          borderRadius: 999,
+                          background: "rgba(255,255,255,0.22)",
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div style={{ width: `${pct}%`, height: "100%", background: "var(--q-focus-ring)" }} />
+                      </div>
                     </div>
-                  </div>
-                </button>
+                  </button>
+
+                  {(onRemoveContinueWatching || onMarkContinueWatchingWatched) && (
+                    <button
+                      type="button"
+                      aria-label="Actions"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCwMenuKey(menuOpen ? null : cardKey);
+                      }}
+                      style={{
+                        position: "absolute",
+                        top: 8,
+                        insetInlineEnd: 8,
+                        width: 28,
+                        height: 28,
+                        borderRadius: 999,
+                        background: "rgba(5,7,12,0.78)",
+                        border: "1px solid rgba(255,255,255,0.18)",
+                        color: "#f8fafc",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <MoreHorizontal size={15} />
+                    </button>
+                  )}
+
+                  {menuOpen && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        top: 40,
+                        insetInlineEnd: 8,
+                        zIndex: 40,
+                        minWidth: 205,
+                        background: "var(--surface-solid, #141925)",
+                        border: "1px solid rgba(255,255,255,0.16)",
+                        borderRadius: 12,
+                        padding: 6,
+                        boxShadow: "0 14px 36px rgba(0,0,0,0.6)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {onMarkContinueWatchingWatched && (
+                        <button
+                          type="button"
+                          className="q-btn"
+                          style={{ justifyContent: "flex-start", width: "100%", fontSize: 12.5, padding: "7px 10px" }}
+                          onClick={() => {
+                            setCwMenuKey(null);
+                            onMarkContinueWatchingWatched(cw);
+                          }}
+                        >
+                          <CheckCircle2 size={14} />
+                          <span>{strings.cwMarkWatchedBtn}</span>
+                        </button>
+                      )}
+                      {onRemoveContinueWatching && (
+                        <button
+                          type="button"
+                          className="q-btn danger"
+                          style={{ justifyContent: "flex-start", width: "100%", fontSize: 12.5, padding: "7px 10px" }}
+                          onClick={() => {
+                            setCwMenuKey(null);
+                            onRemoveContinueWatching(cw);
+                          }}
+                        >
+                          <Trash2 size={14} />
+                          <span>{strings.cwRemoveBtn}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -414,8 +572,19 @@ export function HomeView({
           showRating={homePrefs.showPosterRatings}
           showLabels={homePrefs.showPosterLabels}
           isLandscape={homePrefs.cardShape === "landscape"}
-          onFocusMedia={(item) => setFocusedHero(item)}
-          onSelectMedia={onSelectMedia}
+          onFocusMedia={(item) => {
+            if (!folderById.has(item.id)) setFocusedHero(item);
+          }}
+          onSelectMedia={(item) => {
+            const folder = folderById.get(item.id);
+            if (folder && onOpenCollectionFolder) {
+              onOpenCollectionFolder(folder);
+            } else {
+              onSelectMedia(item);
+            }
+          }}
+          onBrowseWebdav={onBrowseWebdav}
+          browseLabel={strings.mediaServerBrowseFiles}
         />
       ))}
     </div>
@@ -432,6 +601,8 @@ function CatalogRowCarousel({
   isLandscape,
   onFocusMedia,
   onSelectMedia,
+  onBrowseWebdav,
+  browseLabel,
 }: {
   row: CatalogRow;
   posterW: number;
@@ -442,6 +613,8 @@ function CatalogRowCarousel({
   isLandscape: boolean;
   onFocusMedia: (item: MediaItem) => void;
   onSelectMedia: (item: MediaItem) => void;
+  onBrowseWebdav?: (serverId: string, serverName: string) => void;
+  browseLabel?: string;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
 
@@ -452,6 +625,7 @@ function CatalogRowCarousel({
   };
 
   const isCollection = row.rowId.startsWith("collection_");
+  const webdavMatch = /^server_(.+)_files$/.exec(row.rowId);
 
   return (
     <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -462,6 +636,16 @@ function CatalogRowCarousel({
             {row.title}
           </h2>
           <span style={{ fontSize: 11.5, color: "var(--q-text-muted)" }}>{row.addonName}</span>
+          {webdavMatch && onBrowseWebdav && (
+            <button
+              type="button"
+              className="q-btn"
+              style={{ padding: "4px 10px", fontSize: 12 }}
+              onClick={() => onBrowseWebdav(webdavMatch[1], row.addonName || row.title)}
+            >
+              {browseLabel ?? "Browse Files"}
+            </button>
+          )}
         </div>
         <div style={{ display: "flex", gap: 6 }}>
           <button className="q-btn" style={{ padding: "5px 8px" }} onClick={() => scrollRow(-1)}>
@@ -514,7 +698,9 @@ export function PosterCard({
   onFocus?: () => void;
   onClick: () => void;
 }) {
-  const artSrc = useBackdrop ? item.backdropUrl ?? item.posterUrl : item.posterUrl ?? item.backdropUrl;
+  const artSrc = resolveDisplayImageUrl(
+    useBackdrop ? item.backdropUrl ?? item.posterUrl : item.posterUrl ?? item.backdropUrl
+  );
 
   return (
     <button

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Bookmark, Search } from "lucide-react";
+import { CollectionFolderModal } from "./components/CollectionFolderModal";
 import { DetailView } from "./components/DetailView";
 import { FullscreenButton } from "./components/FullscreenButton";
 import { HomeView, PosterCard } from "./components/HomeView";
@@ -11,9 +12,18 @@ import { ProfilePicker } from "./components/ProfilePicker";
 import { SettingsSection, SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
+import { WebDavBrowserModal } from "./components/WebDavBrowserModal";
+import {
+  continueWatchingDetailItem,
+  continueWatchingTitleId,
+  MANUAL_WATCHED_DURATION_MS,
+  matchingSeriesProgressContentIds,
+  planHomeRowBatches,
+} from "./data/continueWatching";
 import {
   effectiveStartPositionMs,
   guardAndSortStreams,
+  isFinishedProgress,
   isTextPlaceholder,
   pickBestPlayableStream,
 } from "./data/sourceStreamGuard";
@@ -30,28 +40,35 @@ import {
 import {
   accountPushPending,
   accountSyncNow,
+  autoRefreshAddonsIfDue,
   consumeCrashRecovery,
-  fetchHomeCatalogs,
+  fetchHomeRowsBatch,
   getAccountState,
+  getMediaDetail,
   getMediaStreams,
   getRuntimeInfo,
   getSafeModeStatus,
   loadDesktopState,
   markHomeStable,
+  planHomeRowKeys,
   prepareNormalRestart,
   profileVerifyPin,
   recordCrash,
   recordFavoriteDeletion,
   recordLocalMetric,
+  recordProgressDeletions,
   saveCrashRecovery,
   saveDesktopState,
   searchAllAddons,
+  serversList,
+  WebDavEntry,
 } from "./data/storage";
 import { applyThemeCssVars } from "./data/themes";
 import { STRINGS } from "./i18n/strings";
 import {
   AppTab,
   CatalogRow,
+  CollectionFolder,
   DEFAULT_DESKTOP_STATE,
   DesktopRuntimeInfo,
   DesktopState,
@@ -114,7 +131,11 @@ export function App() {
   });
 
   const [catalogRows, setCatalogRows] = useState<CatalogRow[]>([]);
+  const [hasEnabledServers, setHasEnabledServers] = useState(false);
+  const [webdavBrowser, setWebdavBrowser] = useState<{ serverId: string; serverName: string } | null>(null);
+  const [openCollectionFolder, setOpenCollectionFolder] = useState<CollectionFolder | null>(null);
   const [loadingHome, setLoadingHome] = useState(false);
+  const homeLoadGenRef = useRef(0);
   const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(null);
   const [playback, setPlayback] = useState<ActivePlayback | null>(null);
 
@@ -261,25 +282,60 @@ export function App() {
     };
   }, []);
 
-  const reloadHomeCatalogs = useCallback(async () => {
-    setLoadingHome(true);
+  const refreshEnabledServersFlag = useCallback(async () => {
     try {
-      const rows = await fetchHomeCatalogs();
-      setCatalogRows(rows);
-      if (rows.length > 0 && !firstRowLoggedRef.current) {
+      const list = await serversList();
+      setHasEnabledServers(list.some((s) => s.enabled));
+    } catch {
+      setHasEnabledServers(false);
+    }
+  }, []);
+
+  // B2: Progressive Home row loading — first 8 rows in effective order, then background batches of 6
+  const reloadHomeCatalogs = useCallback(async () => {
+    const gen = ++homeLoadGenRef.current;
+    setLoadingHome(true);
+    void refreshEnabledServersFlag();
+    try {
+      const allKeys = await planHomeRowKeys();
+      if (gen !== homeLoadGenRef.current) return;
+      if (allKeys.length === 0) {
+        setCatalogRows([]);
+        setLoadingHome(false);
+        return;
+      }
+      const { initial, batches } = planHomeRowBatches(allKeys, 8, 6);
+      const firstRows = await fetchHomeRowsBatch(initial);
+      if (gen !== homeLoadGenRef.current) return;
+      setCatalogRows(firstRows);
+      setLoadingHome(false);
+      if (firstRows.length > 0 && !firstRowLoggedRef.current) {
         firstRowLoggedRef.current = true;
         void recordLocalMetric(
           "HOME_FIRST_ROW",
           Date.now() - launchTsRef.current,
-          `${rows.length} rows loaded`
+          `${firstRows.length} rows loaded (initial batch)`
         );
       }
+      for (const chunk of batches) {
+        if (gen !== homeLoadGenRef.current) return;
+        const batchRows = await fetchHomeRowsBatch(chunk);
+        if (gen !== homeLoadGenRef.current) return;
+        if (batchRows.length > 0) {
+          setCatalogRows((prev) => {
+            const seen = new Set(prev.map((r) => r.rowId));
+            const appended = batchRows.filter((r) => !seen.has(r.rowId));
+            return appended.length > 0 ? [...prev, ...appended] : prev;
+          });
+        }
+      }
     } catch {
-      setCatalogRows([]);
-    } finally {
-      setLoadingHome(false);
+      if (gen === homeLoadGenRef.current) {
+        setCatalogRows([]);
+        setLoadingHome(false);
+      }
     }
-  }, []);
+  }, [refreshEnabledServersFlag]);
 
   useEffect(() => {
     void (async () => {
@@ -318,8 +374,15 @@ export function App() {
       }
 
       setLoaded(true);
-      if (cleanState.addons.some((a) => a.enabled && !a.unresolved)) {
-        void reloadHomeCatalogs();
+      void reloadHomeCatalogs();
+      // B2: Automatic manifest refresh on app start (at most once every 6h, 10s timeout, skipped in Safe Mode)
+      if (!sm.safeModeActive && cleanState.addons.length > 0) {
+        void autoRefreshAddonsIfDue(sm.safeModeActive).then((refreshed) => {
+          if (refreshed) {
+            setState(refreshed);
+            void reloadHomeCatalogs();
+          }
+        });
       }
     })();
   }, [reloadHomeCatalogs]);
@@ -489,6 +552,49 @@ export function App() {
     [state.progress, activeProfile.id]
   );
 
+  const playDirectDavItem = useCallback(
+    async (itemId: string, title: string) => {
+      try {
+        const streams = await getMediaStreams("movie", itemId);
+        const first = streams.find((s) => Boolean(s.url));
+        if (!first) return;
+        const existingProg = stateRef.current.progress.find(
+          (p) => p.profileId === activeProfile.id && p.contentId === itemId
+        );
+        const startMs = existingProg
+          ? effectiveStartPositionMs(existingProg.positionMs, existingProg.durationMs)
+          : 0;
+        setPlayback({
+          contentId: itemId,
+          mediaType: "movie",
+          streamId: itemId,
+          title,
+          posterUrl: null,
+          backdropUrl: null,
+          expectedRuntimeMinutes: null,
+          nextEpisode: null,
+          source: first,
+          allSources: streams.filter((s) => Boolean(s.url)),
+          resumePositionMs: startMs,
+        });
+      } catch {
+        // ignore
+      }
+    },
+    [activeProfile.id]
+  );
+
+  const handleSelectMediaItem = useCallback(
+    (item: MediaItem) => {
+      if (item.id.startsWith("dav:")) {
+        void playDirectDavItem(item.id, item.title);
+        return;
+      }
+      setSelectedMedia(item);
+    },
+    [playDirectDavItem]
+  );
+
   const runSearch = async () => {
     if (!searchQuery.trim()) return;
     setSearching(true);
@@ -553,45 +659,126 @@ export function App() {
     [updateState]
   );
 
+  const handleRemoveContinueWatching = useCallback(
+    (cw: WatchProgressItem) => {
+      const profileId = activeProfile.id;
+      const titleId = continueWatchingTitleId(cw);
+      const idsToRemove =
+        cw.mediaType === "series"
+          ? matchingSeriesProgressContentIds(
+              stateRef.current.progress.filter((p) => p.profileId === profileId),
+              cw
+            )
+          : Array.from(new Set([cw.contentId.trim(), titleId].filter(Boolean)));
+      const idSet = new Set(idsToRemove);
+      updateState(
+        (prev) => ({
+          ...prev,
+          progress: prev.progress.filter(
+            (p) => !(p.profileId === profileId && idSet.has(p.contentId))
+          ),
+        }),
+        () => {
+          if (idsToRemove.length > 0) {
+            void recordProgressDeletions(idsToRemove.map((cid) => [profileId, cid]));
+          }
+        }
+      );
+    },
+    [activeProfile.id, updateState]
+  );
+
+  const handleMarkContinueWatchingWatched = useCallback(
+    (cw: WatchProgressItem) => {
+      const profileId = activeProfile.id;
+      const now = Date.now();
+      const targetContentId = cw.contentId;
+      const epId =
+        cw.mediaType === "series" ? (cw.episodeId && cw.episodeId.trim()) || cw.contentId : null;
+      const entry: WatchProgressItem = {
+        profileId,
+        contentId: targetContentId,
+        title: cw.title,
+        mediaType: cw.mediaType,
+        posterUrl: cw.posterUrl,
+        backdropUrl: cw.backdropUrl,
+        positionMs: MANUAL_WATCHED_DURATION_MS,
+        durationMs: MANUAL_WATCHED_DURATION_MS,
+        episodeId: epId,
+        episodeLabel: cw.episodeLabel,
+        updatedAt: now,
+      };
+      updateState((prev) => ({
+        ...prev,
+        progress: [
+          entry,
+          ...prev.progress.filter(
+            (p) => !(p.profileId === profileId && p.contentId === targetContentId)
+          ),
+        ],
+      }));
+    },
+    [activeProfile.id, updateState]
+  );
+
   const handleResumeFromHome = async (cw: WatchProgressItem) => {
-    const mediaItem: MediaItem = {
-      id: cw.contentId,
-      mediaType: cw.mediaType,
-      title: cw.title,
-      posterUrl: cw.posterUrl,
-      backdropUrl: cw.backdropUrl,
-      logoUrl: null,
-      year: null,
-      rating: null,
-      description: null,
-      genres: [],
-    };
+    const detailItem = continueWatchingDetailItem(cw);
     if (state.homePrefs.continueWatchingAction === "resume_direct") {
-      const streamId = cw.episodeId ?? cw.contentId;
-      const found = await getMediaStreams(cw.mediaType, streamId).catch(() => []);
-      const mem = state.sourceMemory.find((m) => m.key === `${cw.mediaType}:${cw.contentId}`) ?? null;
+      let targetStreamId = cw.episodeId ?? cw.contentId;
+      let targetContentId = cw.contentId;
+      let targetEpisodeId = cw.episodeId ?? undefined;
+      let targetEpisodeLabel = cw.episodeLabel ?? undefined;
+      let resumeMs = effectiveStartPositionMs(cw.positionMs, cw.durationMs);
+      let nextEp: EpisodeItem | null = null;
+
+      // B1: Direct-resume plays the next episode when the latest series episode was finished
+      if (cw.mediaType === "series" && isFinishedProgress(cw.positionMs, cw.durationMs)) {
+        try {
+          const detail = await getMediaDetail("series", detailItem.id);
+          const ordered = [...detail.episodes].sort((a, b) =>
+            a.season !== b.season ? a.season - b.season : a.episode - b.episode
+          );
+          const curIdx = ordered.findIndex(
+            (e) => e.id === (cw.episodeId || cw.contentId)
+          );
+          if (curIdx >= 0 && curIdx + 1 < ordered.length) {
+            const next = ordered[curIdx + 1];
+            targetStreamId = next.id;
+            targetContentId = next.id;
+            targetEpisodeId = next.id;
+            targetEpisodeLabel = `S${next.season}E${next.episode}`;
+            resumeMs = 0;
+            nextEp = curIdx + 2 < ordered.length ? ordered[curIdx + 2] : null;
+          }
+        } catch {
+          // fallback to Details if next episode cannot be resolved
+        }
+      }
+
+      const found = await getMediaStreams(cw.mediaType, targetStreamId).catch(() => []);
+      const mem = state.sourceMemory.find((m) => m.key === `${cw.mediaType}:${detailItem.id}`) ?? null;
       const guarded = guardAndSortStreams(found, mem);
-      const best = pickBestPlayableStream(guarded);
+      const best = pickBestPlayableStream(guarded.filter((s) => Boolean(s.url)));
       if (best) {
         setPlayback({
-          contentId: cw.contentId,
+          contentId: targetContentId,
           mediaType: cw.mediaType,
-          streamId,
-          title: cw.episodeLabel ? `${cw.title} · ${cw.episodeLabel}` : cw.title,
+          streamId: targetStreamId,
+          title: targetEpisodeLabel ? `${cw.title} · ${targetEpisodeLabel}` : cw.title,
           posterUrl: cw.posterUrl,
           backdropUrl: cw.backdropUrl,
           expectedRuntimeMinutes: null,
-          episodeId: cw.episodeId ?? undefined,
-          episodeLabel: cw.episodeLabel ?? undefined,
-          nextEpisode: null,
+          episodeId: targetEpisodeId,
+          episodeLabel: targetEpisodeLabel,
+          nextEpisode: nextEp,
           source: best,
           allSources: guarded.filter((s) => Boolean(s.url)),
-          resumePositionMs: effectiveStartPositionMs(cw.positionMs, cw.durationMs),
+          resumePositionMs: resumeMs,
         });
         return;
       }
     }
-    setSelectedMedia(mediaItem);
+    setSelectedMedia(detailItem);
   };
 
   const handleNextEpisode = async () => {
@@ -846,13 +1033,17 @@ export function App() {
                 homeRowOrder={state.homeRowOrder}
                 continueWatching={profileProgress}
                 loading={loadingHome}
-                hasAddons={hasEnabledAddons}
+                hasAddons={hasEnabledAddons || hasEnabledServers || catalogRows.length > 0}
                 homePrefs={state.homePrefs}
                 safeModeActive={safeMode.safeModeActive}
                 strings={strings}
-                onSelectMedia={(item) => setSelectedMedia(item)}
+                onSelectMedia={handleSelectMediaItem}
                 onResumeProgress={(cw) => void handleResumeFromHome(cw)}
                 onRefresh={() => void reloadHomeCatalogs()}
+                onBrowseWebdav={(serverId, serverName) => setWebdavBrowser({ serverId, serverName })}
+                onRemoveContinueWatching={handleRemoveContinueWatching}
+                onMarkContinueWatchingWatched={handleMarkContinueWatchingWatched}
+                onOpenCollectionFolder={(folder) => setOpenCollectionFolder(folder)}
                 onOpenAccount={() => {
                   setSettingsStartSection("account");
                   setTab("settings");
@@ -886,14 +1077,14 @@ export function App() {
                   />
                   <button
                     className="q-btn primary"
-                    disabled={searching || !hasEnabledAddons}
+                    disabled={searching || (!hasEnabledAddons && !hasEnabledServers)}
                     onClick={() => void runSearch()}
                   >
                     {strings.searchBtn}
                   </button>
                 </div>
 
-                {!hasEnabledAddons ? (
+                {!hasEnabledAddons && !hasEnabledServers ? (
                   <div style={{ fontSize: 13.5, color: "var(--q-text-muted)" }}>{strings.searchNeedAddons}</div>
                 ) : searching ? (
                   <div style={{ fontSize: 13.5, color: "#cbd5e1" }}>{strings.loadingCatalogs}</div>
@@ -905,7 +1096,7 @@ export function App() {
                         item={item}
                         showRating={state.homePrefs.showPosterRatings}
                         showLabels={state.homePrefs.showPosterLabels}
-                        onClick={() => setSelectedMedia(item)}
+                        onClick={() => handleSelectMediaItem(item)}
                       />
                     ))}
                   </div>
@@ -989,12 +1180,15 @@ export function App() {
                   }
                   setAccount(nextAcc);
                   setState(nextState);
-                  if (nextState.addons.some((a) => a.enabled && !a.unresolved)) {
-                    void reloadHomeCatalogs();
-                  }
+                  void reloadHomeCatalogs();
                 }}
                 onAddonsChanged={() => void reloadHomeCatalogs()}
                 onDebridChanged={() => scheduleDebouncedPush(false)}
+                onServersChanged={() => {
+                  void reloadHomeCatalogs();
+                  scheduleDebouncedPush(false);
+                }}
+                onBrowseWebdav={(serverId, serverName) => setWebdavBrowser({ serverId, serverName })}
                 onPlayCloudUrl={(title, url, serviceLabel) => {
                   const cloudSource: StreamSource = {
                     addonId: `debrid:${serviceLabel.toLowerCase()}`,
@@ -1027,6 +1221,30 @@ export function App() {
             )}
           </main>
         </div>
+      )}
+
+      {openCollectionFolder && (
+        <CollectionFolderModal
+          folder={openCollectionFolder}
+          showRating={state.homePrefs.showPosterRatings}
+          showLabels={state.homePrefs.showPosterLabels}
+          strings={strings}
+          onClose={() => setOpenCollectionFolder(null)}
+          onSelectMedia={handleSelectMediaItem}
+        />
+      )}
+
+      {webdavBrowser && (
+        <WebDavBrowserModal
+          serverId={webdavBrowser.serverId}
+          serverName={webdavBrowser.serverName}
+          strings={strings}
+          onClose={() => setWebdavBrowser(null)}
+          onPlayVideo={(entry: WebDavEntry) => {
+            setWebdavBrowser(null);
+            void playDirectDavItem(entry.itemId, entry.name);
+          }}
+        />
       )}
 
       {playback && (

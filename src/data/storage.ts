@@ -692,3 +692,176 @@ export async function debridCloudItemUrl(
     return null;
   }
 }
+
+// --- Personal Media Servers (Jellyfin, Emby, Plex, WebDAV) ---
+
+export type MediaServerType = "JELLYFIN" | "EMBY" | "PLEX" | "WEBDAV";
+
+export interface PublicMediaServer {
+  id: string;
+  name: string;
+  type: MediaServerType;
+  baseUrl: string;
+  username: string;
+  enabled: boolean;
+  hasToken: boolean;
+  hasPassword: boolean;
+  syncReady: boolean;
+}
+
+export interface ServerInput {
+  id?: string;
+  name: string;
+  type: MediaServerType;
+  baseUrl: string;
+  username?: string;
+  password?: string;
+  token?: string;
+  enabled?: boolean;
+}
+
+export interface ServerTestResult {
+  success: boolean;
+  message: string;
+  server: PublicMediaServer | null;
+}
+
+export interface WebDavEntry {
+  name: string;
+  itemId: string;
+  path: string;
+  isDirectory: boolean;
+  isVideo: boolean;
+}
+
+export async function serversList(): Promise<PublicMediaServer[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<PublicMediaServer[]>("servers_list");
+  } catch {
+    return [];
+  }
+}
+
+export async function serversTestAndSave(input: ServerInput): Promise<ServerTestResult> {
+  return invoke<ServerTestResult>("servers_test_and_save", {
+    input: {
+      id: input.id ?? "",
+      name: input.name,
+      type: input.type,
+      baseUrl: input.baseUrl,
+      username: input.username ?? "",
+      password: input.password ?? "",
+      token: input.token ?? "",
+      enabled: input.enabled ?? true,
+    },
+  });
+}
+
+export async function serversSetEnabled(
+  id: string,
+  enabled: boolean
+): Promise<PublicMediaServer[]> {
+  return invoke<PublicMediaServer[]>("servers_set_enabled", { id, enabled });
+}
+
+export async function serversDelete(id: string): Promise<PublicMediaServer[]> {
+  return invoke<PublicMediaServer[]>("servers_delete", { id });
+}
+
+export async function serversCatalogRows(): Promise<CatalogRow[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<CatalogRow[]>("servers_catalog_rows");
+  } catch {
+    return [];
+  }
+}
+
+export async function serversBrowseWebdav(
+  serverId: string,
+  pathUrl?: string | null
+): Promise<WebDavEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<WebDavEntry[]>("servers_browse_webdav", {
+    serverId,
+    pathUrl: pathUrl ?? null,
+  });
+}
+
+// --- Home row planning, 6h auto manifest refresh & Collections folders (Step 9) ---
+
+export interface CollectionSourceOption {
+  id: string;
+  label: string;
+  image: string | null;
+}
+
+export async function autoRefreshAddonsIfDue(
+  safeModeActive: boolean
+): Promise<DesktopState | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<DesktopState | null>("auto_refresh_addons_if_due", {
+      safeModeActive,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function planHomeRowKeys(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<string[]>("plan_home_row_keys");
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchHomeRowsBatch(rowKeys: string[]): Promise<CatalogRow[]> {
+  if (!isTauriRuntime() || rowKeys.length === 0) return [];
+  try {
+    return await invoke<CatalogRow[]>("fetch_home_rows_batch", { rowKeys });
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchCollectionFolderItems(
+  source: string,
+  sourceId: string,
+  discoverBy: string,
+  mediaType: string,
+  sort: string
+): Promise<MediaItem[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<MediaItem[]>("fetch_collection_folder_items", {
+      source,
+      sourceId,
+      discoverBy,
+      mediaType,
+      sort,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function tmdbCollectionDiscoverOptions(
+  discoverBy: string,
+  mediaType: string,
+  query: string
+): Promise<CollectionSourceOption[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<CollectionSourceOption[]>("tmdb_collection_discover_options", {
+      discoverBy,
+      mediaType,
+      query,
+    });
+  } catch {
+    return [];
+  }
+}

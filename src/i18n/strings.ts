@@ -243,6 +243,36 @@ export interface QuernStrings {
   debridCloudLoading: string;
   debridResolvingStream: string;
   debridResolveFailed: string;
+  mediaServersTab: string;
+  mediaServersTitle: string;
+  mediaServersDesc: string;
+  mediaServerAddBtn: string;
+  mediaServerEditBtn: string;
+  mediaServerTestSaveBtn: string;
+  mediaServerTesting: string;
+  mediaServerNameLabel: string;
+  mediaServerTypeLabel: string;
+  mediaServerUrlLabel: string;
+  mediaServerUserLabel: string;
+  mediaServerPasswordLabel: string;
+  mediaServerTokenLabel: string;
+  mediaServerKeepSecretHint: string;
+  mediaServerEmpty: string;
+  mediaServerDeleteConfirm: string;
+  mediaServerBrowseFiles: string;
+  mediaServerLocalOnlyNote: string;
+  mediaServerExternalDisabled: string;
+  webdavUpFolder: string;
+  webdavEmptyFolder: string;
+  cwRemoveBtn: string;
+  cwMarkWatchedBtn: string;
+  cwNextUpBadge: string;
+  heroMinLeft: string;
+  collectionAddTmdbDiscover: string;
+  collectionAddTmdbList: string;
+  collectionFolderEmpty: string;
+  collectionSearchPlaceholder: string;
+  collectionListIdPlaceholder: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -511,6 +541,36 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     debridCloudLoading: "Loading Debrid cloud library…",
     debridResolvingStream: "Resolving stream via Debrid…",
     debridResolveFailed: "Could not resolve this torrent stream through your connected Debrid services.",
+    mediaServersTab: "Media Servers",
+    mediaServersTitle: "Personal Media Servers",
+    mediaServersDesc: "Connect your own Jellyfin, Emby, Plex, or WebDAV server. Credentials stay encrypted on this PC and never leave Quern.",
+    mediaServerAddBtn: "Add Server",
+    mediaServerEditBtn: "Edit",
+    mediaServerTestSaveBtn: "Test & Save",
+    mediaServerTesting: "Testing connection…",
+    mediaServerNameLabel: "Display Name",
+    mediaServerTypeLabel: "Server Type",
+    mediaServerUrlLabel: "Server URL",
+    mediaServerUserLabel: "Username",
+    mediaServerPasswordLabel: "Password",
+    mediaServerTokenLabel: "Access Token / Key",
+    mediaServerKeepSecretHint: "Leave blank to keep existing saved credential.",
+    mediaServerEmpty: "No personal media servers configured yet.",
+    mediaServerDeleteConfirm: "Remove this media server from Quern?",
+    mediaServerBrowseFiles: "Browse Files",
+    mediaServerLocalOnlyNote: "Saved on this PC. Add a server or key once from the TV or phone to sync it.",
+    mediaServerExternalDisabled: "External player is disabled for personal media server streams so credentials stay inside Quern.",
+    webdavUpFolder: "Up one level",
+    webdavEmptyFolder: "This folder has no subfolders or video files.",
+    cwRemoveBtn: "Remove from Continue Watching",
+    cwMarkWatchedBtn: "Mark as watched",
+    cwNextUpBadge: "Next up",
+    heroMinLeft: "min left",
+    collectionAddTmdbDiscover: "Add TMDB Discover Folder",
+    collectionAddTmdbList: "Add TMDB List Folder",
+    collectionFolderEmpty: "No titles found in this folder.",
+    collectionSearchPlaceholder: "Search genre, studio, network or keyword…",
+    collectionListIdPlaceholder: "TMDB List ID (number)",
   },
   ar: {
     brand: "QUERN",
@@ -777,5 +837,35 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     debridCloudLoading: "جاري تحميل مكتبة Debrid السحابية…",
     debridResolvingStream: "جاري تجهيز الرابط عبر Debrid…",
     debridResolveFailed: "تعذّر تجهيز رابط التورنت عبر خدمات Debrid المتصلة.",
+    mediaServersTab: "خوادم الوسائط",
+    mediaServersTitle: "خوادم الوسائط الشخصية",
+    mediaServersDesc: "اربط خادم Jellyfin أو Emby أو Plex أو WebDAV الخاص بك. تبقى بيانات الدخول مشفّرة داخل Quern ولا تُكشف أبداً.",
+    mediaServerAddBtn: "إضافة خادم",
+    mediaServerEditBtn: "تعديل",
+    mediaServerTestSaveBtn: "اختبار وحفظ",
+    mediaServerTesting: "جاري اختبار الاتصال…",
+    mediaServerNameLabel: "اسم الخادم",
+    mediaServerTypeLabel: "نوع الخادم",
+    mediaServerUrlLabel: "رابط الخادم",
+    mediaServerUserLabel: "اسم المستخدم",
+    mediaServerPasswordLabel: "كلمة المرور",
+    mediaServerTokenLabel: "رمز الوصول / المفتاح",
+    mediaServerKeepSecretHint: "اتركه فارغاً للاحتفاظ ببيانات الدخول المحفوظة حالياً.",
+    mediaServerEmpty: "لا توجد خوادم وسائط شخصية مضافة بعد.",
+    mediaServerDeleteConfirm: "هل تريد إزالة هذا الخادم من Quern؟",
+    mediaServerBrowseFiles: "تصفح الملفات",
+    mediaServerLocalOnlyNote: "محفوظ على هذا الجهاز. أضف خادماً أو مفتاحاً مرة واحدة من التلفاز أو الهاتف لمزامنته.",
+    mediaServerExternalDisabled: "المشغّل الخارجي معطّل لبث خوادم الوسائط الشخصية حتى تبقى بيانات الدخول محمية داخل Quern.",
+    webdavUpFolder: "المجلد الأعلى",
+    webdavEmptyFolder: "لا توجد مجلدات فرعية أو ملفات فيديو في هذا المجلد.",
+    cwRemoveBtn: "إزالة من أكمل المشاهدة",
+    cwMarkWatchedBtn: "تحديد كمشاهَد",
+    cwNextUpBadge: "الحلقة التالية",
+    heroMinLeft: "د متبقية",
+    collectionAddTmdbDiscover: "إضافة مجلد TMDB Discover",
+    collectionAddTmdbList: "إضافة مجلد قائمة TMDB",
+    collectionFolderEmpty: "لا توجد عناوين في هذا المجلد.",
+    collectionSearchPlaceholder: "ابحث عن تصنيف أو استوديو أو شبكة…",
+    collectionListIdPlaceholder: "معرّف قائمة TMDB (رقم)",
   },
 };

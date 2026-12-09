@@ -54,3 +54,13 @@ Note: **Kids profiles / age-rating filtering** were intentionally removed in And
    - **Step 16:** In-app GitHub Releases updater & bilingual "What's new" dialog *(confirm Windows repo & installer asset naming with owner first)*.
    - **Step 17:** `QUERN1:` portable sync code export/import & Stremio account import.
    - **Step 18:** Remaining 21 crystal avatars (`1.14.0`), custom nav icons, and additional UI language packs (FR/ES/DE/TR/RU/PT).
+
+## Batches (owner decision, 2026-12-09)
+
+Steps 4–7 shipped one at a time. The remaining steps run as four batches, each reviewed and committed separately:
+
+- **Batch 1:** Steps 8 + 9 (media servers, Home & Continue Watching).
+- **Batch 2:** Steps 10 + 11 + 12 (Details).
+- **Batch 3:** Steps 13 + 14 (Player).
+- **Batch 4:** Steps 15 + 17 + 18 (Search, `QUERN1:`/Stremio import, avatars & languages).
+- **Step 16** (updater) stays on its own and waits for the owner's decision on the Windows repo and installer asset names.

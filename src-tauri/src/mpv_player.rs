@@ -285,6 +285,7 @@ pub fn start_mpv(
     start_sec: f64,
     speed: f64,
     volume: f64,
+    extra_headers: Option<&[String]>,
 ) -> Result<(), String> {
     let trimmed = url.trim().to_string();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
@@ -340,6 +341,13 @@ pub fn start_mpv(
 
     if start_sec > 3.0 {
         cmd.arg(format!("--start=+{:.1}", start_sec));
+    }
+    if let Some(headers) = extra_headers {
+        for h in headers {
+            if !h.is_empty() && !h.contains('\r') && !h.contains('\n') {
+                cmd.arg(format!("--http-header-fields-append={h}"));
+            }
+        }
     }
     cmd.arg("--").arg(&trimmed);
 

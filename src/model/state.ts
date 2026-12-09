@@ -415,6 +415,20 @@ export function isValidHttpsUrl(raw: string): boolean {
   }
 }
 
+export function resolveDisplayImageUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("quernsrv://")) {
+    return `http://quernsrv.localhost/${trimmed.slice("quernsrv://".length)}`;
+  }
+  return trimmed;
+}
+
+export function isServerStreamRef(url: string | null | undefined): boolean {
+  return Boolean(url && url.trim().startsWith("quern-server://"));
+}
+
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
   const total = Math.floor(seconds);

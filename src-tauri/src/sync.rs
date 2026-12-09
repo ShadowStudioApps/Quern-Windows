@@ -7,6 +7,7 @@ use crate::crypto::{b64url_decode, decrypt_v1, encrypt_v1};
 use crate::debrid::{self, DebridServiceType};
 use crate::pin;
 use crate::plugins::{fetch_and_validate_repo_manifest, PluginItem, PluginRepository};
+use crate::servers::{self, MediaServerConfig, MediaServerType};
 use crate::tmdb;
 use crate::{DesktopState, FavoriteItem, HomeCollection, UserProfile, WatchProgressItem};
 use futures::future::join_all;
@@ -90,6 +91,9 @@ pub struct SyncMeta {
     /// Step 7: Per-service dirty Debrid key changes (`TORBOX` / `REAL_DEBRID` / `ALL_DEBRID` / `PREMIUMIZE` -> changedAtMs).
     #[serde(default)]
     pub dirty_debrid_services: HashMap<String, u64>,
+    /// Step 8: Per-server dirty media server changes (`serverId -> changedAtMs`).
+    #[serde(default)]
+    pub dirty_server_ids: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +179,13 @@ pub fn mark_debrid_service_dirty(config_dir: &PathBuf, service: DebridServiceTyp
     let mut meta = load_sync_meta(config_dir);
     meta.dirty_debrid_services
         .insert(service.wire_name().to_string(), now_ms());
+    let _ = save_sync_meta(config_dir, &meta);
+}
+
+pub fn mark_server_dirty(config_dir: &PathBuf, server_id: &str) {
+    let mut meta = load_sync_meta(config_dir);
+    meta.dirty_server_ids
+        .insert(server_id.to_string(), now_ms());
     let _ = save_sync_meta(config_dir, &meta);
 }
 
@@ -294,6 +305,26 @@ fn base_object(prev_raw: Option<&Value>) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// A2: Never sync local `quernsrv://`, `http://quernsrv.localhost/`, or `quern-server://` URLs
+/// into `favorites` / `progress` rows. Write `null` instead while leaving normal / Android-written URLs untouched.
+fn sanitize_sync_art_url(url: Option<&str>) -> Value {
+    match url.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Value::Null,
+        Some(u) => {
+            let lower = u.to_ascii_lowercase();
+            if lower.starts_with("quernsrv://")
+                || lower.starts_with("http://quernsrv.localhost/")
+                || lower.starts_with("https://quernsrv.localhost/")
+                || lower.starts_with("quern-server://")
+            {
+                Value::Null
+            } else {
+                Value::String(u.to_string())
+            }
+        }
+    }
+}
+
 // =========================================================================
 // Section Builders (preserve all unknown fields from prior server JSON)
 // =========================================================================
@@ -406,8 +437,8 @@ pub fn build_favorites_payload(
         obj.insert("contentId".into(), json!(f.content_id));
         obj.insert("title".into(), json!(f.title));
         obj.insert("mediaType".into(), json!(f.media_type));
-        obj.insert("posterUrl".into(), json!(f.poster_url));
-        obj.insert("backdropUrl".into(), json!(f.backdrop_url));
+        obj.insert("posterUrl".into(), sanitize_sync_art_url(f.poster_url.as_deref()));
+        obj.insert("backdropUrl".into(), sanitize_sync_art_url(f.backdrop_url.as_deref()));
         obj.insert("year".into(), json!(f.year));
         obj.insert("rating".into(), json!(f.rating));
         obj.entry("origin".to_string()).or_insert_with(|| json!("ADDON"));
@@ -485,8 +516,8 @@ pub fn build_progress_payload(
         obj.insert("contentId".into(), json!(p.content_id));
         obj.insert("title".into(), json!(p.title));
         obj.insert("mediaType".into(), json!(p.media_type));
-        obj.insert("posterUrl".into(), json!(p.poster_url));
-        obj.insert("backdropUrl".into(), json!(p.backdrop_url));
+        obj.insert("posterUrl".into(), sanitize_sync_art_url(p.poster_url.as_deref()));
+        obj.insert("backdropUrl".into(), sanitize_sync_art_url(p.backdrop_url.as_deref()));
         obj.insert("positionMs".into(), json!(p.position_ms));
         obj.insert("durationMs".into(), json!(p.duration_ms));
         obj.insert("episodeId".into(), json!(p.episode_id));
@@ -769,15 +800,96 @@ pub fn apply_remote_debrid_from_secrets(
     }
 }
 
-/// B1: Builds the `secrets` payload by cloning every existing remote field byte-for-byte
-/// (servers, tmdb, trakt, unknown keys, AND remote `debrid`), then rewriting `profilePins`
-/// and overlaying ONLY services in `dirty_debrid_services` from local storage.
-/// Non-dirty Debrid services keep their remote value byte-for-byte.
-pub fn build_secrets_payload(
+/// Applies `secrets.servers` (whole array by id; missing = removed) into DPAPI storage,
+/// skipping any server id currently marked dirty locally.
+pub fn apply_remote_servers_from_secrets(
+    config_dir: &PathBuf,
+    raw: &Value,
+    dirty_servers: &HashMap<String, u64>,
+) {
+    let Some(arr) = raw.get("servers").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let mut remote_servers: Vec<MediaServerConfig> = Vec::new();
+    for el in arr {
+        let Some(o) = el.as_object() else { continue };
+        let Some(id) = o.get("id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(stype) = o
+            .get("type")
+            .and_then(|v| v.as_str())
+            .and_then(MediaServerType::from_wire_name)
+        else {
+            continue;
+        };
+        remote_servers.push(MediaServerConfig {
+            id: id.to_string(),
+            name: o.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            server_type: stype,
+            base_url: o.get("baseUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            username: o.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            user_id: o.get("userId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            password: o.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            token: o.get("token").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            enabled: o.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+        });
+    }
+
+    let local_servers = servers::load_all_servers(config_dir);
+    let local_by_id: HashMap<String, MediaServerConfig> = local_servers
+        .iter()
+        .map(|s| (s.id.clone(), s.clone()))
+        .collect();
+    let remote_ids: HashSet<String> = remote_servers.iter().map(|s| s.id.clone()).collect();
+
+    let mut merged: Vec<MediaServerConfig> = Vec::new();
+    // Keep all non-dirty remote servers; for dirty IDs keep local if still present.
+    for r in remote_servers {
+        if dirty_servers.contains_key(&r.id) {
+            if let Some(loc) = local_by_id.get(&r.id) {
+                merged.push(loc.clone());
+            }
+        } else {
+            merged.push(r);
+        }
+    }
+    // Also keep local-only servers that are marked dirty (added locally before push).
+    for loc in &local_servers {
+        if !remote_ids.contains(&loc.id) && dirty_servers.contains_key(&loc.id) {
+            merged.push(loc.clone());
+        }
+    }
+
+    if merged != local_servers {
+        let _ = servers::save_all_servers(config_dir, &merged);
+    }
+}
+
+fn server_to_wire_json(s: &MediaServerConfig) -> Value {
+    json!({
+        "id": s.id,
+        "name": s.name,
+        "type": s.server_type.wire_name(),
+        "baseUrl": s.base_url,
+        "username": s.username,
+        "userId": s.user_id,
+        "password": s.password,
+        "token": s.token,
+        "enabled": s.enabled
+    })
+}
+
+/// Builds the `secrets` payload by cloning every existing remote field byte-for-byte
+/// (tmdb, trakt, unknown keys, remote `debrid`, and remote `servers`), then rewriting `profilePins`
+/// and overlaying ONLY dirty Debrid services and dirty media server IDs from local storage.
+pub fn build_secrets_payload_full(
     state: &DesktopState,
     prev_raw: Option<&Value>,
     debrid_keys: &HashMap<DebridServiceType, String>,
     dirty_debrid_services: &HashMap<String, u64>,
+    local_servers: &[MediaServerConfig],
+    dirty_server_ids: &HashMap<String, u64>,
 ) -> Value {
     let mut root = base_object(prev_raw);
     if !root.contains_key("formatVersion") {
@@ -823,25 +935,87 @@ pub fn build_secrets_payload(
         root.insert("debrid".into(), Value::Object(debrid_obj));
     }
 
+    if !dirty_server_ids.is_empty() {
+        let local_by_id: HashMap<&str, &MediaServerConfig> = local_servers
+            .iter()
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        let mut out_arr: Vec<Value> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+
+        if let Some(remote_arr) = prev_raw.and_then(|v| v.get("servers")).and_then(|v| v.as_array()) {
+            for el in remote_arr {
+                let id_opt = el.get("id").and_then(|v| v.as_str()).map(str::trim);
+                match id_opt {
+                    Some(id) if dirty_server_ids.contains_key(id) => {
+                        seen_ids.insert(id.to_string());
+                        if let Some(loc) = local_by_id.get(id) {
+                            out_arr.push(server_to_wire_json(loc));
+                        }
+                        // else: deleted locally -> omit
+                    }
+                    Some(id) => {
+                        seen_ids.insert(id.to_string());
+                        out_arr.push(el.clone()); // byte-for-byte untouched
+                    }
+                    None => {
+                        out_arr.push(el.clone());
+                    }
+                }
+            }
+        }
+
+        let mut new_dirty_ids: Vec<&String> = dirty_server_ids
+            .keys()
+            .filter(|id| !seen_ids.contains(id.as_str()))
+            .collect();
+        new_dirty_ids.sort();
+        for id in new_dirty_ids {
+            if let Some(loc) = local_by_id.get(id.as_str()) {
+                out_arr.push(server_to_wire_json(loc));
+            }
+        }
+        root.insert("servers".into(), Value::Array(out_arr));
+    }
+
     Value::Object(root)
 }
 
-pub fn build_section_payload_with_debrid(
+pub fn build_secrets_payload(
+    state: &DesktopState,
+    prev_raw: Option<&Value>,
+    debrid_keys: &HashMap<DebridServiceType, String>,
+    dirty_debrid_services: &HashMap<String, u64>,
+) -> Value {
+    build_secrets_payload_full(
+        state,
+        prev_raw,
+        debrid_keys,
+        dirty_debrid_services,
+        &[],
+        &HashMap::new(),
+    )
+}
+
+pub fn build_section_payload_with_secrets(
     section: &str,
     state: &DesktopState,
     meta: &SyncMeta,
     debrid_keys: &HashMap<DebridServiceType, String>,
+    local_servers: &[MediaServerConfig],
     now: u64,
 ) -> Option<Value> {
     let prev = meta.raw_sections.get(section);
     match section {
         "addons" => Some(build_addons_payload(state, prev)),
         "profiles" => Some(build_profiles_payload(state, prev)),
-        "secrets" => Some(build_secrets_payload(
+        "secrets" => Some(build_secrets_payload_full(
             state,
             prev,
             debrid_keys,
             &meta.dirty_debrid_services,
+            local_servers,
+            &meta.dirty_server_ids,
         )),
         "favorites" => Some(build_favorites_payload(state, meta, prev, now)),
         "progress" => Some(build_progress_payload(state, meta, prev, now)),
@@ -851,6 +1025,16 @@ pub fn build_section_payload_with_debrid(
         "settings_desktop" => Some(build_settings_desktop_payload(state, prev)),
         _ => None,
     }
+}
+
+pub fn build_section_payload_with_debrid(
+    section: &str,
+    state: &DesktopState,
+    meta: &SyncMeta,
+    debrid_keys: &HashMap<DebridServiceType, String>,
+    now: u64,
+) -> Option<Value> {
+    build_section_payload_with_secrets(section, state, meta, debrid_keys, &[], now)
 }
 
 pub fn build_section_payload(
@@ -1670,13 +1854,15 @@ pub async fn push_section_with_conflict_retry(
     meta: &mut SyncMeta,
     now: u64,
 ) -> Result<PushSectionResult, String> {
-    // P2, P4 & Step 7: Never create a `secrets` row and never push unless an existing remote
-    // `secrets` row was pulled successfully AND at least one profile PIN or Debrid key is dirty locally.
+    // P2, P4, Step 7 & Step 8: Never create a `secrets` row and never push unless an existing remote
+    // `secrets` row was pulled successfully AND at least one profile PIN, Debrid key, or media server is dirty locally.
     if section == "secrets" {
         let rev = meta.revisions.get("secrets").copied().unwrap_or(0);
         if !meta.secrets_pulled
             || rev <= 0
-            || (meta.dirty_pin_profiles.is_empty() && meta.dirty_debrid_services.is_empty())
+            || (meta.dirty_pin_profiles.is_empty()
+                && meta.dirty_debrid_services.is_empty()
+                && meta.dirty_server_ids.is_empty())
         {
             return Ok(PushSectionResult {
                 pushed: false,
@@ -1694,13 +1880,29 @@ pub async fn push_section_with_conflict_retry(
     } else {
         HashMap::new()
     };
+    let pushed_dirty_servers: HashMap<String, u64> = if section == "secrets" {
+        meta.dirty_server_ids.clone()
+    } else {
+        HashMap::new()
+    };
     let debrid_keys = if section == "secrets" {
         debrid::load_all_keys(config_dir)
     } else {
         HashMap::new()
     };
-    let Some(local_payload) =
-        build_section_payload_with_debrid(section, state, meta, &debrid_keys, now)
+    let local_servers = if section == "secrets" {
+        servers::load_all_servers(config_dir)
+    } else {
+        Vec::new()
+    };
+    let Some(local_payload) = build_section_payload_with_secrets(
+        section,
+        state,
+        meta,
+        &debrid_keys,
+        &local_servers,
+        now,
+    )
     else {
         return Ok(PushSectionResult {
             pushed: false,
@@ -1719,6 +1921,11 @@ pub async fn push_section_with_conflict_retry(
             for (svc, pushed_ts) in &pushed_dirty_debrid {
                 if meta.dirty_debrid_services.get(svc).copied().unwrap_or(0) <= *pushed_ts {
                     meta.dirty_debrid_services.remove(svc);
+                }
+            }
+            for (sid, pushed_ts) in &pushed_dirty_servers {
+                if meta.dirty_server_ids.get(sid).copied().unwrap_or(0) <= *pushed_ts {
+                    meta.dirty_server_ids.remove(sid);
                 }
             }
         }
@@ -1761,6 +1968,11 @@ pub async fn push_section_with_conflict_retry(
                         meta.dirty_debrid_services.remove(svc);
                     }
                 }
+                for (sid, pushed_ts) in &pushed_dirty_servers {
+                    if meta.dirty_server_ids.get(sid).copied().unwrap_or(0) <= *pushed_ts {
+                        meta.dirty_server_ids.remove(sid);
+                    }
+                }
             }
             return Ok(PushSectionResult {
                 pushed: true,
@@ -1792,8 +2004,19 @@ pub async fn push_section_with_conflict_retry(
             } else {
                 HashMap::new()
             };
-            let Some(merged_payload) =
-                build_section_payload_with_debrid(section, state, meta, &refreshed_debrid, now)
+            let refreshed_servers = if section == "secrets" {
+                servers::load_all_servers(config_dir)
+            } else {
+                Vec::new()
+            };
+            let Some(merged_payload) = build_section_payload_with_secrets(
+                section,
+                state,
+                meta,
+                &refreshed_debrid,
+                &refreshed_servers,
+                now,
+            )
             else {
                 return Ok(PushSectionResult {
                     pushed: false,
@@ -1832,6 +2055,11 @@ pub async fn push_section_with_conflict_retry(
                         for (svc, pushed_ts) in &pushed_dirty_debrid {
                             if meta.dirty_debrid_services.get(svc).copied().unwrap_or(0) <= *pushed_ts {
                                 meta.dirty_debrid_services.remove(svc);
+                            }
+                        }
+                        for (sid, pushed_ts) in &pushed_dirty_servers {
+                            if meta.dirty_server_ids.get(sid).copied().unwrap_or(0) <= *pushed_ts {
+                                meta.dirty_server_ids.remove(sid);
                             }
                         }
                     }
@@ -1916,10 +2144,11 @@ pub async fn sync_all_two_way_locked(
             meta.last_synced_language = None;
             meta.secrets_pulled = false;
             meta.dirty_pin_profiles.clear();
-            // B3: Keep pre-sign-in dirty Debrid keys on first link (empty sync_user_id);
+            // B3: Keep pre-sign-in dirty Debrid keys & media servers on first link (empty sync_user_id);
             // only clear if switching from a different user account.
             if switching_from_other_user {
                 meta.dirty_debrid_services.clear();
+                meta.dirty_server_ids.clear();
             }
         }
         let snapshot = read_disk();
@@ -1928,6 +2157,7 @@ pub async fn sync_all_two_way_locked(
 
     let started_dirty_pins = meta.dirty_pin_profiles.clone();
     let started_dirty_debrid = meta.dirty_debrid_services.clone();
+    let started_dirty_servers = meta.dirty_server_ids.clone();
     // Network I/O outside lock
     let section_keys: Vec<&str> = ACTIVE_SECTIONS.iter().map(|(k, _)| *k).collect();
     let mut rows =
@@ -1968,9 +2198,19 @@ pub async fn sync_all_two_way_locked(
                 } else {
                     HashMap::new()
                 };
-                if let Some(rebuilt) =
-                    build_section_payload_with_debrid(sec, &working_state, &meta, &cur_debrid, now)
-                {
+                let cur_servers = if sec == "secrets" {
+                    servers::load_all_servers(config_dir)
+                } else {
+                    Vec::new()
+                };
+                if let Some(rebuilt) = build_section_payload_with_secrets(
+                    sec,
+                    &working_state,
+                    &meta,
+                    &cur_debrid,
+                    &cur_servers,
+                    now,
+                ) {
                     meta.hashes.insert(sec.to_string(), hash_json(&rebuilt));
                 }
             }
@@ -2041,14 +2281,20 @@ pub async fn sync_all_two_way_locked(
             meta.dirty_debrid_services.insert(svc.clone(), *disk_ts);
         }
     }
-    // B1 & B2: Under STATE_LOCK with the merged dirty map, always mirror `secrets` (TMDB + Debrid)
-    // from `meta.raw_sections["secrets"]` so upgraded PCs populate local keys even if rev didn't change,
-    // and any key saved concurrently during sync is never overwritten.
+    for (sid, disk_ts) in &disk_meta.dirty_server_ids {
+        if *disk_ts > started_dirty_servers.get(sid).copied().unwrap_or(0) {
+            meta.dirty_server_ids.insert(sid.clone(), *disk_ts);
+        }
+    }
+    // B1 & B2: Under STATE_LOCK with the merged dirty maps, always mirror `secrets` (TMDB + Debrid + servers)
+    // from `meta.raw_sections["secrets"]` so upgraded PCs populate local secrets even if rev didn't change,
+    // and any secret saved concurrently during sync is never overwritten.
     if let Some(raw_sec) = meta.raw_sections.get("secrets") {
         if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
             tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
         }
         apply_remote_debrid_from_secrets(config_dir, raw_sec, &meta.dirty_debrid_services);
+        apply_remote_servers_from_secrets(config_dir, raw_sec, &meta.dirty_server_ids);
     }
     latest.last_sync_at = now;
     save_sync_meta(config_dir, &meta)?;
@@ -2084,6 +2330,7 @@ pub async fn push_pending_sections_locked(
 
     let started_dirty_pins = meta.dirty_pin_profiles.clone();
     let started_dirty_debrid = meta.dirty_debrid_services.clone();
+    let started_dirty_servers = meta.dirty_server_ids.clone();
     let mut pushed_any = false;
     let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
     let mut section_errors: Vec<String> = Vec::new();
@@ -2140,13 +2387,19 @@ pub async fn push_pending_sections_locked(
             meta.dirty_debrid_services.insert(svc.clone(), *disk_ts);
         }
     }
-    // B2: Apply synced TMDB + Debrid under STATE_LOCK using the merged dirty map
-    // so a key saved concurrently during push/conflict retry is never overwritten.
+    for (sid, disk_ts) in &disk_meta.dirty_server_ids {
+        if *disk_ts > started_dirty_servers.get(sid).copied().unwrap_or(0) {
+            meta.dirty_server_ids.insert(sid.clone(), *disk_ts);
+        }
+    }
+    // B2: Apply synced TMDB + Debrid + servers under STATE_LOCK using the merged dirty maps
+    // so a secret saved concurrently during push/conflict retry is never overwritten.
     if let Some(raw_sec) = meta.raw_sections.get("secrets") {
         if let Some((api_key, lang)) = extract_synced_tmdb_from_secrets(raw_sec) {
             tmdb::save_synced_tmdb_config(config_dir, &api_key, &lang);
         }
         apply_remote_debrid_from_secrets(config_dir, raw_sec, &meta.dirty_debrid_services);
+        apply_remote_servers_from_secrets(config_dir, raw_sec, &meta.dirty_server_ids);
     }
     if pushed_any || state_changed {
         latest.last_sync_at = now;
@@ -2286,6 +2539,7 @@ pub async fn sign_out_with_flush(
     clear_session(config_dir);
     tmdb::clear_synced_tmdb_config(config_dir);
     debrid::clear_all_keys(config_dir);
+    servers::clear_all_servers(config_dir);
     let _ = clear_sync_meta_for_sign_out(config_dir);
     Ok(())
 }
@@ -2316,6 +2570,7 @@ pub async fn delete_account_remote(
     clear_session(config_dir);
     tmdb::clear_synced_tmdb_config(config_dir);
     debrid::clear_all_keys(config_dir);
+    servers::clear_all_servers(config_dir);
     let _ = clear_sync_meta_for_sign_out(config_dir);
     Ok(())
 }
@@ -3835,5 +4090,464 @@ mod sync_tests {
 
         server.abort();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn sample_server(id: &str, name: &str, stype: MediaServerType, base_url: &str, token: &str) -> MediaServerConfig {
+        MediaServerConfig {
+            id: id.to_string(),
+            name: name.to_string(),
+            server_type: stype,
+            base_url: base_url.to_string(),
+            username: "demo".to_string(),
+            user_id: "uid1".to_string(),
+            password: String::new(),
+            token: token.to_string(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn step8_upgrade_pin_push_keeps_remote_servers_byte_for_byte() {
+        let salt = [0x92u8; 16];
+        let pin_hash = pin::hash_pin_with_salt("2468", &salt, pin::ITERATIONS).unwrap();
+        let mut state = DesktopState::default();
+        state.profiles[0].pin_code = Some(pin_hash.clone());
+
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "servers": [
+                {
+                    "id": "srv-a",
+                    "name": "Home JF",
+                    "type": "JELLYFIN",
+                    "baseUrl": "http://192.168.1.10:8096",
+                    "username": "demo",
+                    "userId": "u1",
+                    "password": "",
+                    "token": "tok_a",
+                    "enabled": true,
+                    "extraUnknownField": "keep_me"
+                }
+            ],
+            "profilePins": {}
+        });
+
+        let rebuilt = build_secrets_payload_full(
+            &state,
+            Some(&remote_secrets),
+            &HashMap::new(),
+            &HashMap::new(),
+            &[], // empty local servers.dpapi on upgrade
+            &HashMap::new(), // no dirty servers
+        );
+        assert_eq!(rebuilt["servers"], remote_secrets["servers"]);
+        assert_eq!(rebuilt["profilePins"]["main"], pin_hash);
+    }
+
+    #[test]
+    fn step8_dirty_server_edit_and_delete_touches_only_dirty_entries() {
+        let state = DesktopState::default();
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "servers": [
+                {
+                    "id": "srv-keep",
+                    "name": "Untouched",
+                    "type": "PLEX",
+                    "baseUrl": "http://192.168.1.11:32400",
+                    "username": "",
+                    "userId": "",
+                    "password": "",
+                    "token": "tok_keep",
+                    "enabled": true,
+                    "customTag": 42
+                },
+                {
+                    "id": "srv-edit",
+                    "name": "Old Name",
+                    "type": "JELLYFIN",
+                    "baseUrl": "http://192.168.1.10:8096",
+                    "username": "demo",
+                    "userId": "u1",
+                    "password": "",
+                    "token": "tok_old",
+                    "enabled": true
+                },
+                {
+                    "id": "srv-del",
+                    "name": "To Delete",
+                    "type": "WEBDAV",
+                    "baseUrl": "http://192.168.1.12/dav",
+                    "username": "demo",
+                    "userId": "",
+                    "password": "pw",
+                    "token": "",
+                    "enabled": true
+                }
+            ],
+            "profilePins": {}
+        });
+
+        let local_servers = vec![
+            sample_server("srv-edit", "New Name", MediaServerType::Jellyfin, "http://192.168.1.10:8096", "tok_new"),
+            sample_server("srv-added", "Added", MediaServerType::Emby, "http://192.168.1.13:8096", "tok_add"),
+        ];
+        let mut dirty = HashMap::new();
+        dirty.insert("srv-edit".to_string(), 100);
+        dirty.insert("srv-del".to_string(), 101);
+        dirty.insert("srv-added".to_string(), 102);
+
+        let rebuilt = build_secrets_payload_full(
+            &state,
+            Some(&remote_secrets),
+            &HashMap::new(),
+            &HashMap::new(),
+            &local_servers,
+            &dirty,
+        );
+        let arr = rebuilt["servers"].as_array().unwrap();
+        assert_eq!(arr.len(), 3);
+        // Untouched entry preserved byte-for-byte including customTag
+        assert_eq!(arr[0], remote_secrets["servers"][0]);
+        assert_eq!(arr[1]["id"], "srv-edit");
+        assert_eq!(arr[1]["name"], "New Name");
+        assert_eq!(arr[1]["token"], "tok_new");
+        assert_eq!(arr[2]["id"], "srv-added");
+        assert!(arr.iter().all(|s| s["id"] != "srv-del"));
+    }
+
+    #[test]
+    fn step8_pull_servers_skips_dirty_ids_and_removes_missing_non_dirty() {
+        let dir = temp_dir("step8_pull_servers");
+        let local = vec![
+            sample_server("srv-dirty", "Local Dirty", MediaServerType::Jellyfin, "http://192.168.1.10:8096", "tok_local"),
+            sample_server("srv-stale", "Removed On TV", MediaServerType::Plex, "http://192.168.1.11:32400", "tok_stale"),
+        ];
+        servers::save_all_servers(&dir, &local).unwrap();
+
+        let remote_secrets = json!({
+            "formatVersion": 1,
+            "servers": [
+                {
+                    "id": "srv-dirty",
+                    "name": "Remote Stale",
+                    "type": "JELLYFIN",
+                    "baseUrl": "http://192.168.1.10:8096",
+                    "username": "demo",
+                    "userId": "u1",
+                    "password": "",
+                    "token": "tok_remote",
+                    "enabled": true
+                },
+                {
+                    "id": "srv-from-tv",
+                    "name": "TV Server",
+                    "type": "EMBY",
+                    "baseUrl": "http://192.168.1.15:8096",
+                    "username": "demo",
+                    "userId": "u2",
+                    "password": "",
+                    "token": "tok_tv",
+                    "enabled": true
+                }
+            ]
+        });
+
+        let mut dirty = HashMap::new();
+        dirty.insert("srv-dirty".to_string(), 1_750_000_000_000);
+        apply_remote_servers_from_secrets(&dir, &remote_secrets, &dirty);
+
+        let after = servers::load_all_servers(&dir);
+        assert_eq!(after.len(), 2);
+        let d = after.iter().find(|s| s.id == "srv-dirty").unwrap();
+        assert_eq!(d.name, "Local Dirty");
+        assert_eq!(d.token, "tok_local");
+        assert!(after.iter().any(|s| s.id == "srv-from-tv" && s.token == "tok_tv"));
+        assert!(!after.iter().any(|s| s.id == "srv-stale"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn step8_server_push_blocked_without_secrets_pulled_or_rev_zero() {
+        let dir = temp_dir("step8_blocked");
+        let enc_key = [81u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        servers::save_all_servers(
+            &dir,
+            &[sample_server("s1", "JF", MediaServerType::Jellyfin, "http://192.168.1.10:8096", "tok1")],
+        )
+        .unwrap();
+
+        let mut state = DesktopState::default();
+        let mut meta = load_sync_meta(&dir);
+        meta.dirty_server_ids.insert("s1".to_string(), 1_750_000_000_100);
+        let client = Client::new();
+        let mut sess = session.clone();
+
+        let r1 = push_section_with_conflict_retry(
+            "http://127.0.0.1:1",
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_000_200,
+        )
+        .await
+        .expect("blocked cleanly");
+        assert!(!r1.pushed);
+        assert!(meta.dirty_server_ids.contains_key("s1"));
+
+        meta.secrets_pulled = true;
+        meta.revisions.insert("secrets".to_string(), 0);
+        let r2 = push_section_with_conflict_retry(
+            "http://127.0.0.1:1",
+            &client,
+            &dir,
+            &mut sess,
+            &enc_key,
+            "secrets",
+            true,
+            &mut state,
+            &mut meta,
+            1_750_000_000_300,
+        )
+        .await
+        .expect("blocked on rev 0");
+        assert!(!r2.pushed);
+        assert!(meta.dirty_server_ids.contains_key("s1"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn step8_concurrent_server_save_during_push_conflict_kept_and_remote_mirrored() {
+        let dir = temp_dir("step8_conflict_server");
+        let enc_key = [83u8; 32];
+        let session = make_test_session(&enc_key);
+        save_session(&dir, &session).unwrap();
+
+        let disk_state_path = dir.join("desktop_state.json");
+        let initial = DesktopState::default();
+        fs::write(&disk_state_path, serde_json::to_string(&initial).unwrap()).unwrap();
+
+        // Local has s-push marked dirty before push starts
+        servers::save_all_servers(
+            &dir,
+            &[sample_server("s-push", "Local Push", MediaServerType::Jellyfin, "http://192.168.1.10:8096", "tok_push")],
+        )
+        .unwrap();
+
+        let remote_v1 = json!({
+            "formatVersion": 1,
+            "debrid": {},
+            "servers": [],
+            "profilePins": {}
+        });
+        let remote_v2_conflict = json!({
+            "formatVersion": 1,
+            "debrid": {},
+            "servers": [
+                {
+                    "id": "s-tv",
+                    "name": "TV Plex",
+                    "type": "PLEX",
+                    "baseUrl": "http://192.168.1.20:32400",
+                    "username": "",
+                    "userId": "",
+                    "password": "",
+                    "token": "tok_tv_plex",
+                    "enabled": true
+                }
+            ],
+            "profilePins": {}
+        });
+        let remote_v2_cipher = encrypt_v1(&remote_v2_conflict.to_string(), &enc_key).unwrap();
+
+        let mut meta = load_sync_meta(&dir);
+        meta.sync_user_id = session.user_id.clone();
+        meta.secrets_pulled = true;
+        meta.revisions.insert("secrets".to_string(), 1);
+        meta.hashes.insert("secrets".to_string(), hash_json(&remote_v1));
+        meta.raw_sections.insert("secrets".to_string(), remote_v1);
+        meta.dirty_server_ids.insert("s-push".to_string(), 1_700_000_000_000);
+        for &(sec, _) in ACTIVE_SECTIONS {
+            if sec != "secrets" {
+                if let Some(p) = build_section_payload(sec, &initial, &meta, 1_700_000_000_000) {
+                    meta.hashes.insert(sec.to_string(), hash_json(&p));
+                }
+            }
+        }
+        save_sync_meta(&dir, &meta).unwrap();
+
+        let rpc_calls = Arc::new(StdMutex::new(0usize));
+        let (tx_conflict, rx_conflict) = tokio::sync::oneshot::channel::<()>();
+        let tx_cell = Arc::new(StdMutex::new(Some(tx_conflict)));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let rpc_calls_srv = rpc_calls.clone();
+        let tx_srv = tx_cell.clone();
+        let v2_cipher_srv = remote_v2_cipher.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let rpc_c = rpc_calls_srv.clone();
+                let tx_c = tx_srv.clone();
+                let v2_c = v2_cipher_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32768];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let body = if first_line.starts_with("PATCH ") {
+                        let c = {
+                            let mut g = rpc_c.lock().unwrap();
+                            *g += 1;
+                            *g
+                        };
+                        if c == 1 {
+                            "[]".to_string()
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            json!([{"revision": 3}]).to_string()
+                        }
+                    } else if first_line.starts_with("GET ") {
+                        if let Some(tx) = tx_c.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        json!([{
+                            "section": "secrets",
+                            "payload": v2_c,
+                            "encrypted": true,
+                            "revision": 2
+                        }])
+                        .to_string()
+                    } else {
+                        "[]".to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let lock = Arc::new(AsyncMutex::new(()));
+        let dir_conc = dir.clone();
+        let lock_conc = lock.clone();
+        let concurrent_task = tokio::spawn(async move {
+            let _ = rx_conflict.await;
+            let _g = lock_conc.lock().await;
+            let mut all = servers::load_all_servers(&dir_conc);
+            all.push(sample_server("s-concurrent", "Added Mid-Push", MediaServerType::WebDav, "http://192.168.1.30/dav", "tok_conc"));
+            servers::save_all_servers(&dir_conc, &all).unwrap();
+            mark_server_dirty(&dir_conc, "s-concurrent");
+        });
+
+        let client = Client::new();
+        let disk_read_path = disk_state_path.clone();
+        let disk_write_path = disk_state_path.clone();
+        let _outcome = push_pending_sections_locked(
+            &format!("http://{addr}"),
+            &client,
+            &dir,
+            &lock,
+            move || {
+                fs::read_to_string(&disk_read_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default()
+            },
+            move |st| {
+                fs::write(&disk_write_path, serde_json::to_string(st).unwrap())
+                    .map_err(|e| e.to_string())
+            },
+        )
+        .await
+        .expect("push with conflict retry should succeed");
+
+        concurrent_task.await.unwrap();
+
+        let final_servers = servers::load_all_servers(&dir);
+        assert!(final_servers.iter().any(|s| s.id == "s-concurrent" && s.token == "tok_conc"));
+        assert!(final_servers.iter().any(|s| s.id == "s-tv" && s.token == "tok_tv_plex"));
+        assert!(final_servers.iter().any(|s| s.id == "s-push" && s.token == "tok_push"));
+        let final_meta = load_sync_meta(&dir);
+        assert!(final_meta.dirty_server_ids.contains_key("s-concurrent"));
+        assert!(!final_meta.dirty_server_ids.contains_key("s-push"));
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn step8_synced_favorites_and_progress_never_hold_quernsrv_urls() {
+        let mut state = DesktopState::default();
+        state.favorites.push(FavoriteItem {
+            profile_id: "main".to_string(),
+            content_id: "srv:s1:item1".to_string(),
+            title: "Local Movie".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: Some("quernsrv://img/s1/Items/item1/Images/Primary".to_string()),
+            backdrop_url: Some("http://quernsrv.localhost/img/s1/Items/item1/Images/Backdrop".to_string()),
+            year: Some("2024".to_string()),
+            rating: None,
+            updated_at: 1000,
+        });
+        state.favorites.push(FavoriteItem {
+            profile_id: "main".to_string(),
+            content_id: "tt0000001".to_string(),
+            title: "Public Movie".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: Some("https://example.invalid/poster.jpg".to_string()),
+            backdrop_url: None,
+            year: Some("2024".to_string()),
+            rating: None,
+            updated_at: 1001,
+        });
+        state.progress.push(WatchProgressItem {
+            profile_id: "main".to_string(),
+            content_id: "srv:s1:item1".to_string(),
+            title: "Local Movie".to_string(),
+            media_type: "movie".to_string(),
+            poster_url: Some("quernsrv://img/s1/Items/item1/Images/Primary".to_string()),
+            backdrop_url: Some("quernsrv://img/s1/Items/item1/Images/Backdrop".to_string()),
+            position_ms: 5000,
+            duration_ms: 100000,
+            episode_id: None,
+            episode_label: None,
+            updated_at: 1000,
+        });
+
+        let meta = SyncMeta::default();
+        let fav_payload = build_favorites_payload(&state, &meta, None, 2000);
+        let prog_payload = build_progress_payload(&state, &meta, None, 2000);
+
+        let fav_items = fav_payload["items"].as_array().unwrap();
+        let srv_fav = fav_items.iter().find(|i| i["contentId"] == "srv:s1:item1").unwrap();
+        assert!(srv_fav["posterUrl"].is_null());
+        assert!(srv_fav["backdropUrl"].is_null());
+        let pub_fav = fav_items.iter().find(|i| i["contentId"] == "tt0000001").unwrap();
+        assert_eq!(pub_fav["posterUrl"], "https://example.invalid/poster.jpg");
+
+        let prog_items = prog_payload["items"].as_array().unwrap();
+        assert!(prog_items[0]["posterUrl"].is_null());
+        assert!(prog_items[0]["backdropUrl"].is_null());
+        let fav_json = fav_payload.to_string();
+        let prog_json = prog_payload.to_string();
+        assert!(!fav_json.contains("quernsrv://"));
+        assert!(!fav_json.contains("quernsrv.localhost"));
+        assert!(!prog_json.contains("quernsrv://"));
+        assert!(!prog_json.contains("quernsrv.localhost"));
     }
 }

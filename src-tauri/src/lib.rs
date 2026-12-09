@@ -5,6 +5,7 @@ mod debrid;
 mod mpv_player;
 mod pin;
 mod plugins;
+mod servers;
 mod stability;
 mod sync;
 mod tmdb;
@@ -13,7 +14,8 @@ mod trakt;
 use account::{load_session, sign_in_email_password, PublicAccountState, SUPABASE_URL};
 use sync::{
     clear_tombstones_for_live_items, delete_account_remote, is_secrets_sync_ready,
-    mark_debrid_service_dirty, mark_profile_pin_dirty, push_pending_sections_locked,
+    mark_debrid_service_dirty, mark_profile_pin_dirty, mark_server_dirty,
+    push_pending_sections_locked,
     record_favorite_deletion as sync_record_favorite_deletion,
     record_plugin_repo_deletion as sync_record_plugin_repo_deletion,
     record_progress_deletions as sync_record_progress_deletions, sign_out_with_flush,
@@ -855,6 +857,191 @@ async fn refresh_all_addons() -> Result<DesktopState, String> {
 }
 
 #[tauri::command]
+async fn auto_refresh_addons_if_due(safe_mode_active: bool) -> Result<Option<DesktopState>, String> {
+    let dir = state_dir();
+    let meta_path = dir.join("manifest_refresh_meta.json");
+    let last_ms: u64 = fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["lastRefreshMs"].as_u64())
+        .unwrap_or(0);
+    let now = now_ms();
+    if !addons::should_auto_refresh_manifests(last_ms, now, safe_mode_active) {
+        return Ok(None);
+    }
+
+    let existing_addons = {
+        let _guard = state_lock().lock().await;
+        read_state_from_disk().addons
+    };
+    if existing_addons.is_empty() {
+        return Ok(None);
+    }
+
+    let client = http_client();
+    let timeout_dur = Duration::from_secs(addons::MANIFEST_REFRESH_TIMEOUT_SECS);
+    let futs = existing_addons.iter().map(|existing| {
+        let c = client.clone();
+        let ex = existing.clone();
+        async move {
+            let fetched = tokio::time::timeout(
+                timeout_dur,
+                fetch_manifest_with_client(&c, &ex.manifest_url),
+            )
+            .await;
+            match fetched {
+                Ok(Ok(mut updated)) => {
+                    updated.enabled = ex.enabled;
+                    updated.priority = ex.priority;
+                    (updated, true)
+                }
+                _ => (ex, false),
+            }
+        }
+    });
+    let results = join_all(futs).await;
+    let succeeded = results.iter().filter(|(_, ok)| *ok).count();
+    let refreshed: Vec<InstalledAddon> = results.into_iter().map(|(a, _)| a).collect();
+
+    if succeeded > 0 {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(&meta_path, json!({ "lastRefreshMs": now_ms() }).to_string());
+    }
+
+    let _guard = state_lock().lock().await;
+    let mut state = read_state_from_disk();
+    // Update manifests/name/base_url in place while keeping hidden_catalog_keys and home_row_order intact
+    let refreshed_by_url: HashMap<String, InstalledAddon> = refreshed
+        .into_iter()
+        .map(|a| (a.manifest_url.clone(), a))
+        .collect();
+    for addon in &mut state.addons {
+        if let Some(updated) = refreshed_by_url.get(&addon.manifest_url) {
+            addon.id = updated.id.clone();
+            addon.name = updated.name.clone();
+            addon.version = updated.version.clone();
+            addon.description = updated.description.clone();
+            addon.logo = updated.logo.clone();
+            addon.base_url = updated.base_url.clone();
+            addon.types = updated.types.clone();
+            addon.supports_meta = updated.supports_meta;
+            addon.supports_stream = updated.supports_stream;
+            addon.supports_subtitles = updated.supports_subtitles;
+            addon.catalogs = updated.catalogs.clone();
+            addon.unresolved = updated.unresolved;
+        }
+    }
+    write_state_to_disk(&state)?;
+    Ok(Some(state))
+}
+
+#[tauri::command]
+fn plan_home_row_keys() -> Result<Vec<String>, String> {
+    let dir = state_dir();
+    let state = read_state_from_disk();
+    let hidden: HashSet<String> = state.hidden_catalog_keys.iter().cloned().collect();
+
+    let mut default_keys: Vec<String> = Vec::new();
+    for k in servers::planned_server_row_keys(&dir) {
+        if !hidden.contains(&k) {
+            default_keys.push(k);
+        }
+    }
+    for k in tmdb::planned_home_row_keys(&dir) {
+        if !hidden.contains(&k) {
+            default_keys.push(k);
+        }
+    }
+    for spec in addons::plan_addon_home_specs(&state.addons, &hidden) {
+        default_keys.push(spec.row_id);
+    }
+
+    Ok(addons::apply_home_row_order_keys(
+        default_keys,
+        &state.home_row_order,
+    ))
+}
+
+#[tauri::command]
+async fn fetch_home_rows_batch(row_keys: Vec<String>) -> Result<Vec<CatalogRow>, String> {
+    if row_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = state_dir();
+    let state = read_state_from_disk();
+    let hidden: HashSet<String> = state.hidden_catalog_keys.iter().cloned().collect();
+    let addon_specs: HashMap<String, addons::HomeCatalogSpec> =
+        addons::plan_addon_home_specs(&state.addons, &hidden)
+            .into_iter()
+            .map(|s| (s.row_id.clone(), s))
+            .collect();
+    let client = http_client();
+
+    let futs = row_keys.into_iter().map(|key| {
+        let c = client.clone();
+        let d = dir.clone();
+        let addon_spec = addon_specs.get(&key).cloned();
+        async move {
+            if key.starts_with("server_") {
+                servers::fetch_server_row_by_key(&d, &key).await
+            } else if key.starts_with("tmdb_") {
+                tmdb::fetch_home_row(&c, &d, &key).await
+            } else if let Some(spec) = addon_spec {
+                addons::fetch_catalog_spec_row(&c, &spec).await
+            } else {
+                None
+            }
+        }
+    });
+
+    Ok(join_all(futs).await.into_iter().flatten().collect())
+}
+
+#[tauri::command]
+async fn fetch_collection_folder_items(
+    source: String,
+    source_id: String,
+    discover_by: String,
+    media_type: String,
+    sort: String,
+) -> Result<Vec<MediaItem>, String> {
+    let dir = state_dir();
+    let client = http_client();
+    if source.eq_ignore_ascii_case("CATALOG") {
+        let state = read_state_from_disk();
+        let empty_hidden = HashSet::new();
+        let specs = addons::plan_addon_home_specs(&state.addons, &empty_hidden);
+        if let Some(spec) = specs.into_iter().find(|s| s.visibility_key == source_id) {
+            if let Some(row) = addons::fetch_catalog_spec_row(&client, &spec).await {
+                return Ok(row.items);
+            }
+        }
+        return Ok(Vec::new());
+    }
+    Ok(tmdb::fetch_collection_folder_items(
+        &client,
+        &dir,
+        &source,
+        &source_id,
+        &discover_by,
+        &media_type,
+        &sort,
+    )
+    .await)
+}
+
+#[tauri::command]
+async fn tmdb_collection_discover_options(
+    discover_by: String,
+    media_type: String,
+    query: String,
+) -> Result<Vec<tmdb::CollectionSourceOption>, String> {
+    let dir = state_dir();
+    let client = http_client();
+    Ok(tmdb::fetch_collection_discover_options(&client, &dir, &discover_by, &media_type, &query).await)
+}
+
+#[tauri::command]
 async fn fetch_home_catalogs() -> Result<Vec<CatalogRow>, String> {
     let state = read_state_from_disk();
     let hidden: HashSet<String> = state.hidden_catalog_keys.into_iter().collect();
@@ -866,11 +1053,21 @@ async fn fetch_home_catalogs() -> Result<Vec<CatalogRow>, String> {
 async fn search_all_addons(query: String) -> Result<Vec<MediaItem>, String> {
     let state = read_state_from_disk();
     let client = http_client();
-    Ok(search_addons(&client, &state.addons, &query).await)
+    let dir = state_dir();
+    let (addon_items, server_items) = tokio::join!(
+        search_addons(&client, &state.addons, &query),
+        servers::search_all_servers(&dir, &query),
+    );
+    let mut combined = server_items;
+    combined.extend(addon_items);
+    Ok(combined)
 }
 
 #[tauri::command]
 async fn get_media_detail(media_type: String, id: String) -> Result<MediaDetail, String> {
+    if id.starts_with("srv:") || id.starts_with("dav:") {
+        return servers::get_server_item_detail(&state_dir(), &id).await;
+    }
     let state = read_state_from_disk();
     let client = http_client();
     fetch_meta_detail(&client, &state.addons, &media_type, &id).await
@@ -878,6 +1075,9 @@ async fn get_media_detail(media_type: String, id: String) -> Result<MediaDetail,
 
 #[tauri::command]
 async fn get_media_streams(media_type: String, stream_id: String) -> Result<Vec<StreamSource>, String> {
+    if stream_id.starts_with("srv:") || stream_id.starts_with("dav:") {
+        return Ok(servers::get_server_streams(&state_dir(), &stream_id).await);
+    }
     let state = read_state_from_disk();
     let client = http_client();
     Ok(fetch_streams_for_item(&client, &state.addons, &media_type, &stream_id).await)
@@ -914,7 +1114,7 @@ fn mpv_is_available(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-fn mpv_play(
+async fn mpv_play(
     app: AppHandle,
     window: WebviewWindow,
     url: String,
@@ -922,7 +1122,21 @@ fn mpv_play(
     speed: f64,
     volume: f64,
 ) -> Result<(), String> {
-    start_mpv(&app, &window, url, start_sec, speed, volume)
+    if servers::is_server_stream_ref(&url) {
+        let (resolved_url, headers) =
+            servers::resolve_server_stream_for_mpv(&state_dir(), &url).await?;
+        start_mpv(
+            &app,
+            &window,
+            resolved_url,
+            start_sec,
+            speed,
+            volume,
+            Some(&headers),
+        )
+    } else {
+        start_mpv(&app, &window, url, start_sec, speed, volume, None)
+    }
 }
 
 #[tauri::command]
@@ -1091,6 +1305,9 @@ fn open_in_external_player(
     start_sec: Option<u64>,
     subtitle_url: Option<String>,
 ) -> Result<String, String> {
+    if servers::is_server_stream_ref(&url) {
+        return Err("External player is disabled for personal media server streams".to_string());
+    }
     let state = read_state_from_disk();
     let custom_path = state.playback_prefs.custom_external_player_path.trim().to_string();
     let target = if !custom_path.is_empty() && PathBuf::from(&custom_path).is_file() {
@@ -1511,10 +1728,193 @@ async fn debrid_cloud_item_url(
     debrid::get_cloud_item_url(&state_dir(), service, &id).await
 }
 
+// =========================================================================
+// Personal Media Servers (Step 8: Jellyfin, Emby, Plex, WebDAV)
+// =========================================================================
+
+#[tauri::command]
+fn servers_list() -> Vec<servers::PublicMediaServer> {
+    let dir = state_dir();
+    let sync_ready = is_secrets_sync_ready(&dir);
+    servers::load_all_servers(&dir)
+        .iter()
+        .map(|s| servers::PublicMediaServer::from_config(s, sync_ready))
+        .collect()
+}
+
+#[tauri::command]
+async fn servers_test_and_save(
+    input: servers::ServerInput,
+) -> Result<servers::ServerTestResult, String> {
+    let dir = state_dir();
+    // Build candidate config outside STATE_LOCK (empty secret on edit preserves existing secret)
+    let existing_list = {
+        let _guard = state_lock().lock().await;
+        servers::load_all_servers(&dir)
+    };
+    let existing = if !input.id.trim().is_empty() {
+        existing_list.iter().find(|s| s.id == input.id.trim())
+    } else {
+        None
+    };
+
+    let id = existing
+        .map(|e| e.id.clone())
+        .unwrap_or_else(servers::generate_uuid_v4);
+    let base_url = input.base_url.trim().trim_end_matches('/').to_string();
+    let name = input.name.trim().to_string();
+    let username = input.username.trim().to_string();
+    let password = if input.password.is_empty() {
+        existing.map(|e| e.password.clone()).unwrap_or_default()
+    } else {
+        input.password.clone()
+    };
+    let token = if input.token.trim().is_empty() {
+        existing.map(|e| e.token.clone()).unwrap_or_default()
+    } else {
+        input.token.trim().to_string()
+    };
+    let user_id = existing.map(|e| e.user_id.clone()).unwrap_or_default();
+
+    let mut candidate = servers::MediaServerConfig {
+        id: id.clone(),
+        name: if name.is_empty() {
+            input.server_type.display_name().to_string()
+        } else {
+            name
+        },
+        server_type: input.server_type,
+        base_url,
+        username,
+        user_id,
+        password,
+        token,
+        enabled: input.enabled,
+    };
+
+    // Network test OUTSIDE STATE_LOCK
+    let (ok, message, resolved_uid, resolved_tok) =
+        servers::test_connection_config(&dir, &candidate).await;
+    if !ok {
+        return Ok(servers::ServerTestResult {
+            success: false,
+            message,
+            server: None,
+        });
+    }
+    if let Some(uid) = resolved_uid {
+        candidate.user_id = uid;
+    }
+    if let Some(tok) = resolved_tok {
+        candidate.token = tok;
+    }
+
+    // Critical section: persist servers.dpapi + mark server dirty together under STATE_LOCK
+    let saved_public = {
+        let _guard = state_lock().lock().await;
+        let mut all = servers::load_all_servers(&dir);
+        if let Some(slot) = all.iter_mut().find(|s| s.id == candidate.id) {
+            *slot = candidate.clone();
+        } else {
+            all.push(candidate.clone());
+        }
+        servers::save_all_servers(&dir, &all)?;
+        mark_server_dirty(&dir, &candidate.id);
+        let sync_ready = is_secrets_sync_ready(&dir);
+        servers::PublicMediaServer::from_config(&candidate, sync_ready)
+    };
+
+    Ok(servers::ServerTestResult {
+        success: true,
+        message,
+        server: Some(saved_public),
+    })
+}
+
+#[tauri::command]
+async fn servers_set_enabled(
+    id: String,
+    enabled: bool,
+) -> Result<Vec<servers::PublicMediaServer>, String> {
+    let dir = state_dir();
+    let _guard = state_lock().lock().await;
+    let mut all = servers::load_all_servers(&dir);
+    let mut found = false;
+    for s in &mut all {
+        if s.id == id {
+            s.enabled = enabled;
+            found = true;
+            break;
+        }
+    }
+    if found {
+        servers::save_all_servers(&dir, &all)?;
+        mark_server_dirty(&dir, &id);
+    }
+    let sync_ready = is_secrets_sync_ready(&dir);
+    Ok(all
+        .iter()
+        .map(|s| servers::PublicMediaServer::from_config(s, sync_ready))
+        .collect())
+}
+
+#[tauri::command]
+async fn servers_delete(id: String) -> Result<Vec<servers::PublicMediaServer>, String> {
+    let dir = state_dir();
+    let _guard = state_lock().lock().await;
+    let mut all = servers::load_all_servers(&dir);
+    let before = all.len();
+    all.retain(|s| s.id != id);
+    if all.len() != before {
+        servers::save_all_servers(&dir, &all)?;
+        mark_server_dirty(&dir, &id);
+    }
+    let sync_ready = is_secrets_sync_ready(&dir);
+    Ok(all
+        .iter()
+        .map(|s| servers::PublicMediaServer::from_config(s, sync_ready))
+        .collect())
+}
+
+#[tauri::command]
+async fn servers_catalog_rows() -> Result<Vec<CatalogRow>, String> {
+    let state = read_state_from_disk();
+    let hidden: HashSet<String> = state.hidden_catalog_keys.into_iter().collect();
+    let rows = servers::fetch_all_server_catalog_rows(&state_dir()).await;
+    Ok(rows.into_iter().filter(|r| !hidden.contains(&r.row_id)).collect())
+}
+
+#[tauri::command]
+async fn servers_browse_webdav(
+    server_id: String,
+    path_url: Option<String>,
+) -> Result<Vec<servers::WebDavEntry>, String> {
+    servers::browse_webdav(&state_dir(), &server_id, path_url.as_deref()).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
     tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("quernsrv", |_ctx, request, responder| {
+            let uri = request.uri().to_string();
+            let dir = state_dir();
+            tauri::async_runtime::spawn(async move {
+                let res = servers::fetch_server_image(&dir, &uri).await;
+                let resp = tauri::http::Response::builder()
+                    .status(res.status)
+                    .header("Content-Type", res.content_type)
+                    .header("Cache-Control", "private, max-age=300")
+                    .body(res.body)
+                    .unwrap_or_else(|_| {
+                        tauri::http::Response::builder()
+                            .status(500)
+                            .body(Vec::new())
+                            .unwrap()
+                    });
+                responder.respond(resp);
+            });
+        })
         .on_window_event(|window, event| match event {
             WindowEvent::Moved(_)
             | WindowEvent::Resized(_)
@@ -1547,6 +1947,11 @@ pub fn run() {
             account_delete,
             install_addon_url,
             refresh_all_addons,
+            auto_refresh_addons_if_due,
+            plan_home_row_keys,
+            fetch_home_rows_batch,
+            fetch_collection_folder_items,
+            tmdb_collection_discover_options,
             fetch_home_catalogs,
             search_all_addons,
             get_media_detail,
@@ -1598,7 +2003,13 @@ pub fn run() {
             debrid_check_cached,
             debrid_resolve,
             debrid_cloud_list,
-            debrid_cloud_item_url
+            debrid_cloud_item_url,
+            servers_list,
+            servers_test_and_save,
+            servers_set_enabled,
+            servers_delete,
+            servers_catalog_rows,
+            servers_browse_webdav
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");

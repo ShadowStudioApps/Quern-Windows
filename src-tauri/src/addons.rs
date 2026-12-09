@@ -312,14 +312,47 @@ fn parse_meta_item(v: &Value, fallback_type: &str) -> Option<MediaItem> {
     })
 }
 
-pub async fn fetch_home_rows(
-    client: &Client,
+pub const MANIFEST_REFRESH_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
+pub const MANIFEST_REFRESH_TIMEOUT_SECS: u64 = 10;
+
+pub fn should_auto_refresh_manifests(
+    last_refresh_ms: u64,
+    now_ms: u64,
+    safe_mode_active: bool,
+) -> bool {
+    if safe_mode_active {
+        return false;
+    }
+    if last_refresh_ms == 0 {
+        return true;
+    }
+    now_ms.saturating_sub(last_refresh_ms) >= MANIFEST_REFRESH_INTERVAL_MS
+}
+
+#[derive(Debug, Clone)]
+pub struct HomeCatalogSpec {
+    pub row_id: String,
+    pub visibility_key: String,
+    pub title: String,
+    pub addon_name: String,
+    pub media_type: String,
+    pub url: String,
+}
+
+/// Plans visible Home addon catalog specs in addon priority + manifest order.
+/// Catalogs whose required extras (except `search`) all declare non-empty `options`
+/// are included with the first option, titled `<Catalog> · <option>`, unless hidden.
+pub fn plan_addon_home_specs(
     addons: &[InstalledAddon],
     hidden_keys: &HashSet<String>,
-) -> Vec<CatalogRow> {
-    let mut specs: Vec<(String, String, String, String, String)> = Vec::new();
-    let mut enabled: Vec<&InstalledAddon> = addons.iter().filter(|a| a.enabled && !a.unresolved).collect();
+) -> Vec<HomeCatalogSpec> {
+    let mut specs: Vec<HomeCatalogSpec> = Vec::new();
+    let mut enabled: Vec<&InstalledAddon> = addons
+        .iter()
+        .filter(|a| a.enabled && !a.unresolved)
+        .collect();
     enabled.sort_by_key(|a| a.priority);
+    let mut used_ids: HashSet<String> = HashSet::new();
 
     for addon in enabled {
         for cat in &addon.catalogs {
@@ -327,10 +360,20 @@ pub async fn fetch_home_rows(
             if hidden_keys.contains(&vis_key) {
                 continue;
             }
-            let required: Vec<&CatalogExtraDef> = cat.extra.iter().filter(|e| e.is_required).collect();
+            let required: Vec<&CatalogExtraDef> =
+                cat.extra.iter().filter(|e| e.is_required).collect();
             if required.iter().any(|e| e.name == "search") {
                 continue;
             }
+            let base_name = if cat.name.trim().is_empty() {
+                if cat.id.trim().is_empty() {
+                    format!("{} ({})", addon.name, cat.media_type)
+                } else {
+                    cat.id.clone()
+                }
+            } else {
+                cat.name.clone()
+            };
             let (url, row_title) = if required.is_empty() {
                 (
                     format!(
@@ -339,11 +382,7 @@ pub async fn fetch_home_rows(
                         urlencoding::encode(&cat.media_type),
                         urlencoding::encode(&cat.id)
                     ),
-                    if cat.name.is_empty() {
-                        format!("{} ({})", addon.name, cat.media_type)
-                    } else {
-                        cat.name.clone()
-                    },
+                    base_name,
                 )
             } else if required.iter().all(|e| !e.options.is_empty()) {
                 let first_opt = &required[0].options[0];
@@ -360,42 +399,91 @@ pub async fn fetch_home_rows(
                         urlencoding::encode(&cat.id),
                         extra_seg
                     ),
-                    format!("{} · {}", cat.name, first_opt),
+                    format!("{} · {}", base_name, first_opt),
                 )
             } else {
                 continue;
             };
-            specs.push((vis_key, row_title, addon.name.clone(), cat.media_type.clone(), url));
+            let mut row_id = vis_key.clone();
+            if !used_ids.insert(row_id.clone()) {
+                let mut suffix = 2usize;
+                while !used_ids.insert(format!("{vis_key}#{suffix}")) {
+                    suffix += 1;
+                }
+                row_id = format!("{vis_key}#{suffix}");
+            }
+            specs.push(HomeCatalogSpec {
+                row_id,
+                visibility_key: vis_key,
+                title: row_title,
+                addon_name: addon.name.clone(),
+                media_type: cat.media_type.clone(),
+                url,
+            });
         }
     }
+    specs
+}
 
-    let futs = specs.into_iter().map(|(row_id, title, addon_name, media_type, url)| {
-        let c = client.clone();
-        async move {
-            let resp = c.get(&url).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            let root: Value = resp.json().await.ok()?;
-            let items: Vec<MediaItem> = root["metas"]
-                .as_array()?
-                .iter()
-                .take(24)
-                .filter_map(|m| parse_meta_item(m, &media_type))
-                .collect();
-            if items.is_empty() {
-                return None;
-            }
-            Some(CatalogRow {
-                row_id,
-                title,
-                addon_name,
-                media_type,
-                items,
-            })
+/// Orders `default_keys` according to `home_row_order`: custom keys first (skipping missing),
+/// then remaining default keys in their original order.
+pub fn apply_home_row_order_keys(
+    default_keys: Vec<String>,
+    home_row_order: &[String],
+) -> Vec<String> {
+    if home_row_order.is_empty() || default_keys.len() <= 1 {
+        return default_keys;
+    }
+    let available: HashSet<String> = default_keys.iter().cloned().collect();
+    let mut ordered = Vec::with_capacity(default_keys.len());
+    let mut placed: HashSet<String> = HashSet::with_capacity(default_keys.len());
+    for key in home_row_order {
+        if available.contains(key) && placed.insert(key.clone()) {
+            ordered.push(key.clone());
         }
-    });
+    }
+    for key in default_keys {
+        if placed.insert(key.clone()) {
+            ordered.push(key);
+        }
+    }
+    ordered
+}
 
+pub async fn fetch_catalog_spec_row(client: &Client, spec: &HomeCatalogSpec) -> Option<CatalogRow> {
+    let resp = client.get(&spec.url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let root: Value = resp.json().await.ok()?;
+    let items: Vec<MediaItem> = root["metas"]
+        .as_array()?
+        .iter()
+        .take(24)
+        .filter_map(|m| parse_meta_item(m, &spec.media_type))
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(CatalogRow {
+        row_id: spec.row_id.clone(),
+        title: spec.title.clone(),
+        addon_name: spec.addon_name.clone(),
+        media_type: spec.media_type.clone(),
+        items,
+    })
+}
+
+pub async fn fetch_home_rows(
+    client: &Client,
+    addons: &[InstalledAddon],
+    hidden_keys: &HashSet<String>,
+) -> Vec<CatalogRow> {
+    let specs = plan_addon_home_specs(addons, hidden_keys);
+    let futs = specs.into_iter().map(|spec| {
+        let c = client.clone();
+        async move { fetch_catalog_spec_row(&c, &spec).await }
+    });
     join_all(futs).await.into_iter().flatten().collect()
 }
 
@@ -865,4 +953,108 @@ pub async fn fetch_and_parse_subtitle(client: &Client, url: &str) -> Result<Vec<
         return Err("No valid subtitle cues found in file".to_string());
     }
     Ok(cues)
+}
+
+#[cfg(test)]
+mod home_planning_tests {
+    use super::*;
+
+    fn make_addon(id: &str, name: &str, priority: usize, catalogs: Vec<CatalogDef>) -> InstalledAddon {
+        InstalledAddon {
+            id: id.to_string(),
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            description: String::new(),
+            logo: None,
+            manifest_url: format!("https://example.invalid/{id}/manifest.json"),
+            base_url: format!("https://example.invalid/{id}"),
+            enabled: true,
+            priority,
+            types: vec!["movie".to_string()],
+            supports_meta: true,
+            supports_stream: true,
+            supports_subtitles: false,
+            catalogs,
+            unresolved: false,
+        }
+    }
+
+    #[test]
+    fn manifest_refresh_respects_6h_throttle_and_safe_mode() {
+        let base = 1_750_000_000_000u64;
+        assert!(should_auto_refresh_manifests(0, base, false));
+        assert!(!should_auto_refresh_manifests(0, base, true));
+        assert!(!should_auto_refresh_manifests(base, base + MANIFEST_REFRESH_INTERVAL_MS - 1, false));
+        assert!(should_auto_refresh_manifests(base, base + MANIFEST_REFRESH_INTERVAL_MS, false));
+        assert!(!should_auto_refresh_manifests(base, base + MANIFEST_REFRESH_INTERVAL_MS + 5_000, true));
+    }
+
+    #[test]
+    fn extra_with_options_catalog_titles_and_hidden_keys() {
+        let addon = make_addon(
+            "demo.cat",
+            "Demo",
+            0,
+            vec![
+                CatalogDef {
+                    id: "genre_cat".to_string(),
+                    media_type: "movie".to_string(),
+                    name: "Top Genres".to_string(),
+                    extra: vec![CatalogExtraDef {
+                        name: "genre".to_string(),
+                        is_required: true,
+                        options: vec!["Action".to_string(), "Drama".to_string()],
+                    }],
+                },
+                CatalogDef {
+                    id: "search_only".to_string(),
+                    media_type: "movie".to_string(),
+                    name: "Search".to_string(),
+                    extra: vec![CatalogExtraDef {
+                        name: "search".to_string(),
+                        is_required: true,
+                        options: vec![],
+                    }],
+                },
+                CatalogDef {
+                    id: "hidden_cat".to_string(),
+                    media_type: "movie".to_string(),
+                    name: "Hidden".to_string(),
+                    extra: vec![],
+                },
+            ],
+        );
+        let mut hidden = HashSet::new();
+        hidden.insert("demo.cat:movie:hidden_cat".to_string());
+
+        let specs = plan_addon_home_specs(&[addon], &hidden);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].title, "Top Genres · Action");
+        assert!(specs[0].url.ends_with("/catalog/movie/genre_cat/genre=Action.json"));
+    }
+
+    #[test]
+    fn home_row_order_puts_custom_first_then_default() {
+        let defaults = vec![
+            "server_s1_latest".to_string(),
+            "tmdb_trending_movies".to_string(),
+            "a1:movie:top".to_string(),
+            "a2:series:pop".to_string(),
+        ];
+        let custom = vec![
+            "a2:series:pop".to_string(),
+            "missing_key".to_string(),
+            "server_s1_latest".to_string(),
+        ];
+        let ordered = apply_home_row_order_keys(defaults, &custom);
+        assert_eq!(
+            ordered,
+            vec![
+                "a2:series:pop".to_string(),
+                "server_s1_latest".to_string(),
+                "tmdb_trending_movies".to_string(),
+                "a1:movie:top".to_string(),
+            ]
+        );
+    }
 }

@@ -1,4 +1,5 @@
 use crate::account::{dpapi_protect_string, dpapi_unprotect_string};
+use crate::addons::{CatalogRow, MediaItem};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,7 +11,45 @@ use std::sync::{Mutex, OnceLock};
 const TMDB_BASE_URL: &str = "https://api.themoviedb.org/3";
 const IMG_CAST_W185: &str = "https://image.tmdb.org/t/p/w185";
 const IMG_LOGO_W500: &str = "https://image.tmdb.org/t/p/w500";
+const IMG_POSTER_W500: &str = "https://image.tmdb.org/t/p/w500";
+const IMG_BACKDROP_W1280: &str = "https://image.tmdb.org/t/p/w1280";
 const CACHE_CAP: usize = 200;
+
+pub struct TmdbHomeRowSpec {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub path: &'static str,
+    pub media_type: &'static str,
+}
+
+pub const TMDB_HOME_ROW_SPECS: &[TmdbHomeRowSpec] = &[
+    TmdbHomeRowSpec {
+        key: "tmdb_trending_movies",
+        title: "Trending Movies",
+        path: "/trending/movie/week",
+        media_type: "movie",
+    },
+    TmdbHomeRowSpec {
+        key: "tmdb_trending_tv",
+        title: "Trending Series",
+        path: "/trending/tv/week",
+        media_type: "series",
+    },
+    TmdbHomeRowSpec {
+        key: "tmdb_top_movies",
+        title: "Top Rated Movies",
+        path: "/movie/top_rated",
+        media_type: "movie",
+    },
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionSourceOption {
+    pub id: String,
+    pub label: String,
+    pub image: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -421,6 +460,311 @@ pub async fn fetch_detail_enrichment(
     TmdbDetailEnrichment { logo_url, cast }
 }
 
+/// Resolves ONLY a user-supplied (local or synced) TMDB key — NEVER the built-in key.
+/// Used for TMDB Home rows (matching Android: built-in key never adds Home rows).
+fn resolve_user_only_key_and_lang(config_dir: &PathBuf) -> Option<(String, String)> {
+    if let Some(u) = load_dpapi_config(&user_key_path(config_dir)) {
+        if !u.api_key.trim().is_empty() {
+            return Some((u.api_key.trim().to_string(), u.language));
+        }
+    }
+    if let Some(s) = load_dpapi_config(&synced_key_path(config_dir)) {
+        if !s.api_key.trim().is_empty() {
+            return Some((s.api_key.trim().to_string(), s.language));
+        }
+    }
+    None
+}
+
+/// Returns the TMDB Home row keys iff a user-configured TMDB key exists (never for built-in key).
+pub fn planned_home_row_keys(config_dir: &PathBuf) -> Vec<String> {
+    if resolve_user_only_key_and_lang(config_dir).is_none() {
+        return Vec::new();
+    }
+    TMDB_HOME_ROW_SPECS
+        .iter()
+        .map(|s| s.key.to_string())
+        .collect()
+}
+
+fn parse_tmdb_media_item(obj: &Value, media_type: &str) -> Option<MediaItem> {
+    let id_num = obj["id"].as_i64()?;
+    let title = obj["title"]
+        .as_str()
+        .or_else(|| obj["name"].as_str())?
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let poster_url = obj["poster_path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| s.starts_with('/'))
+        .map(|p| format!("{IMG_POSTER_W500}{p}"));
+    let backdrop_url = obj["backdrop_path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| s.starts_with('/'))
+        .map(|p| format!("{IMG_BACKDROP_W1280}{p}"))
+        .or_else(|| poster_url.clone());
+    let date = obj["release_date"]
+        .as_str()
+        .or_else(|| obj["first_air_date"].as_str());
+    let year = date.and_then(|d| d.get(0..4)).map(|s| s.to_string());
+    let rating = obj["vote_average"]
+        .as_f64()
+        .filter(|v| *v > 0.0)
+        .map(|v| format!("{v:.1}"));
+    let description = obj["overview"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    Some(MediaItem {
+        id: format!("tmdb:{media_type}:{id_num}"),
+        media_type: media_type.to_string(),
+        title,
+        poster_url,
+        backdrop_url,
+        logo_url: None,
+        year,
+        rating,
+        description,
+        genres: Vec::new(),
+    })
+}
+
+/// Fetches a single TMDB Home row by key. Uses ONLY a user-configured TMDB key.
+pub async fn fetch_home_row(
+    client: &Client,
+    config_dir: &PathBuf,
+    key: &str,
+) -> Option<CatalogRow> {
+    let spec = TMDB_HOME_ROW_SPECS.iter().find(|s| s.key == key)?;
+    let (api_key, language) = resolve_user_only_key_and_lang(config_dir)?;
+    let json = tmdb_get_json(client, spec.path, &api_key, &language)
+        .await
+        .ok()?;
+    let items: Vec<MediaItem> = json["results"]
+        .as_array()?
+        .iter()
+        .take(24)
+        .filter_map(|v| parse_tmdb_media_item(v, spec.media_type))
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(CatalogRow {
+        row_id: spec.key.to_string(),
+        title: spec.title.to_string(),
+        addon_name: "TMDB".to_string(),
+        media_type: spec.media_type.to_string(),
+        items,
+    })
+}
+
+/// B3: Fetches items for a TMDB Discover or List collection folder ONLY when the folder opens.
+/// Uses the same TMDB key resolution as Android `TmdbClient.collectionTitles` (`getConfig()`).
+pub async fn fetch_collection_folder_items(
+    client: &Client,
+    config_dir: &PathBuf,
+    source: &str,
+    source_id: &str,
+    discover_by: &str,
+    media_type: &str,
+    sort: &str,
+) -> Vec<MediaItem> {
+    let Some((api_key, language)) = resolve_effective_key_and_lang(config_dir) else {
+        return Vec::new();
+    };
+    let Ok(id_num) = source_id.trim().parse::<i64>() else {
+        return Vec::new();
+    };
+    if id_num <= 0 {
+        return Vec::new();
+    }
+
+    match source.trim().to_ascii_uppercase().as_str() {
+        "LIST" => {
+            let Ok(json) =
+                tmdb_get_json(client, &format!("/list/{id_num}"), &api_key, &language).await
+            else {
+                return Vec::new();
+            };
+            json["items"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| {
+                            let mt = match v["media_type"].as_str() {
+                                Some("tv") => "series",
+                                Some("movie") | None => "movie",
+                                _ => return None,
+                            };
+                            parse_tmdb_media_item(v, mt)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        "DISCOVER" => {
+            let is_series = media_type.eq_ignore_ascii_case("series")
+                || media_type.eq_ignore_ascii_case("tv");
+            let tmdb_media = if is_series { "tv" } else { "movie" };
+            let out_type = if is_series { "series" } else { "movie" };
+            let param = match discover_by.trim().to_ascii_uppercase().as_str() {
+                "NETWORK" => "with_networks",
+                "COMPANY" => "with_companies",
+                "KEYWORD" => "with_keywords",
+                _ => "with_genres",
+            };
+            let sort_param = match sort.trim().to_ascii_uppercase().as_str() {
+                "NEWEST" => {
+                    if is_series {
+                        "first_air_date.desc"
+                    } else {
+                        "primary_release_date.desc"
+                    }
+                }
+                "TOP_RATED" => "vote_average.desc",
+                _ => "popularity.desc",
+            };
+            let path = format!(
+                "/discover/{tmdb_media}?{param}={id_num}&sort_by={sort_param}&include_adult=false"
+            );
+            let Ok(json) = tmdb_get_json(client, &path, &api_key, &language).await else {
+                return Vec::new();
+            };
+            json["results"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| parse_tmdb_media_item(v, out_type))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Fetches TMDB Discover options (genres, companies, keywords, networks) for Collections editor.
+pub async fn fetch_collection_discover_options(
+    client: &Client,
+    config_dir: &PathBuf,
+    discover_by: &str,
+    media_type: &str,
+    query: &str,
+) -> Vec<CollectionSourceOption> {
+    let Some((api_key, language)) = resolve_effective_key_and_lang(config_dir) else {
+        return Vec::new();
+    };
+    let is_series =
+        media_type.eq_ignore_ascii_case("series") || media_type.eq_ignore_ascii_case("tv");
+    let tmdb_media = if is_series { "tv" } else { "movie" };
+    let q = query.trim();
+    let encoded = urlencoding::encode(q);
+
+    let entries: Vec<Value> = match discover_by.trim().to_ascii_uppercase().as_str() {
+        "GENRE" => tmdb_get_json(client, &format!("/genre/{tmdb_media}/list"), &api_key, &language)
+            .await
+            .ok()
+            .and_then(|v| v["genres"].as_array().cloned())
+            .unwrap_or_default(),
+        "COMPANY" => {
+            if q.is_empty() {
+                return Vec::new();
+            }
+            tmdb_get_json(
+                client,
+                &format!("/search/company?query={encoded}"),
+                &api_key,
+                &language,
+            )
+            .await
+            .ok()
+            .and_then(|v| v["results"].as_array().cloned())
+            .unwrap_or_default()
+        }
+        "KEYWORD" => {
+            if q.is_empty() {
+                return Vec::new();
+            }
+            tmdb_get_json(
+                client,
+                &format!("/search/keyword?query={encoded}"),
+                &api_key,
+                &language,
+            )
+            .await
+            .ok()
+            .and_then(|v| v["results"].as_array().cloned())
+            .unwrap_or_default()
+        }
+        "NETWORK" => {
+            if q.is_empty() {
+                return Vec::new();
+            }
+            let shows = tmdb_get_json(
+                client,
+                &format!("/search/tv?query={encoded}&include_adult=false"),
+                &api_key,
+                &language,
+            )
+            .await
+            .ok()
+            .and_then(|v| v["results"].as_array().cloned())
+            .unwrap_or_default();
+            let mut nets = Vec::new();
+            for show in shows.into_iter().take(4) {
+                if let Some(sid) = show["id"].as_i64() {
+                    if let Ok(tv) =
+                        tmdb_get_json(client, &format!("/tv/{sid}"), &api_key, &language).await
+                    {
+                        if let Some(arr) = tv["networks"].as_array() {
+                            nets.extend(arr.iter().cloned());
+                        }
+                    }
+                }
+            }
+            nets
+        }
+        _ => Vec::new(),
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let is_genre = discover_by.trim().eq_ignore_ascii_case("GENRE");
+    for e in entries {
+        let Some(id) = e["id"].as_i64() else { continue };
+        let Some(name) = e["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if is_genre && !q.is_empty() && !name.to_ascii_lowercase().contains(&q.to_ascii_lowercase()) {
+            continue;
+        }
+        let id_str = id.to_string();
+        if !seen.insert(id_str.clone()) {
+            continue;
+        }
+        let image = e["logo_path"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| s.starts_with('/'))
+            .map(|p| format!("{IMG_POSTER_W500}{p}"));
+        out.push(CollectionSourceOption {
+            id: id_str,
+            label: name.to_string(),
+            image,
+        });
+        if out.len() >= 30 {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tmdb_tests {
     use super::*;
@@ -481,6 +825,26 @@ mod tmdb_tests {
         // Clear removes file
         save_user_tmdb_config(&dir, "", "en-US").expect("clear");
         assert!(!get_public_status(&dir).has_user_key);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn built_in_key_gives_no_home_rows_while_user_key_gives_three() {
+        let dir = temp_dir("home_rows_key_gate");
+        // No user/synced key -> NEVER returns TMDB Home rows even if built-in key is embedded
+        assert!(planned_home_row_keys(&dir).is_empty());
+
+        // User key -> returns the 3 TMDB Home row keys
+        save_user_tmdb_config(&dir, "dummy_user_key_for_home", "en-US").unwrap();
+        let keys = planned_home_row_keys(&dir);
+        assert_eq!(
+            keys,
+            vec![
+                "tmdb_trending_movies".to_string(),
+                "tmdb_trending_tv".to_string(),
+                "tmdb_top_movies".to_string(),
+            ]
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

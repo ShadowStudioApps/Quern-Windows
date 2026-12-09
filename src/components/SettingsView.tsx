@@ -79,8 +79,10 @@ import {
   SafeModeState,
   UserProfile,
 } from "../model/state";
+import { CollectionTmdbFolderAdder } from "./CollectionTmdbFolderAdder";
 import { DebridIntegrationsPanel } from "./DebridIntegrationsPanel";
 import { EditProfileModal } from "./EditProfileModal";
+import { MediaServersPanel } from "./MediaServersPanel";
 import { PinKeypadModal } from "./PinKeypadModal";
 import { ProfileAvatarCircle, ProfileAvatarPicker } from "./ProfileAvatar";
 import { ProfileBackgroundPicker } from "./ProfileBackground";
@@ -101,7 +103,7 @@ interface SearchEntry {
   titleAr: string;
   keywords: string;
   section: SettingsSection;
-  subTab?: "addons" | "plugins";
+  subTab?: "addons" | "plugins" | "servers";
 }
 
 const SEARCH_INDEX: SearchEntry[] = [
@@ -110,6 +112,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { titleEn: "Profiles & Crystal Avatars", titleAr: "البروفايلات وصور الكريستال", keywords: "profile avatar picture monogram بروفايل صورة", section: "profile" },
   { titleEn: "Stremio Addons & Catalogs", titleAr: "إضافات Stremio والكتالوجات", keywords: "addon stremio manifest catalog إضافة كتالوج", section: "addons", subTab: "addons" },
   { titleEn: "Plugins & Repositories", titleAr: "الإضافات البرمجية والمستودعات", keywords: "plugin repo sandbox javascript مستودع إضافات برمجية", section: "addons", subTab: "plugins" },
+  { titleEn: "Personal Media Servers (Jellyfin, Emby, Plex, WebDAV)", titleAr: "خوادم الوسائط الشخصية", keywords: "media server jellyfin emby plex webdav nas lan خادم خوادم", section: "addons", subTab: "servers" },
   { titleEn: "Crystal Themes", titleAr: "سمات الكريستال", keywords: "theme crystal onyx slate silver sapphire aurora amber سمة لون", section: "appearance" },
   { titleEn: "AMOLED Pure Black", titleAr: "أسود نقي AMOLED", keywords: "amoled black dark oled أسود نقي", section: "appearance" },
   { titleEn: "Profile Background", titleAr: "خلفية البروفايل", keywords: "background wallpaper crystal خلفية", section: "appearance" },
@@ -159,6 +162,8 @@ export function SettingsView({
   onAccountSynced,
   onAddonsChanged,
   onDebridChanged,
+  onServersChanged,
+  onBrowseWebdav,
   onPlayCloudUrl,
   onRestartNormally,
 }: {
@@ -177,11 +182,13 @@ export function SettingsView({
   onAccountSynced: (nextAccount: PublicAccountState, nextState: DesktopState) => void;
   onAddonsChanged: () => void;
   onDebridChanged: () => void;
+  onServersChanged: () => void;
+  onBrowseWebdav: (serverId: string, serverName: string) => void;
   onPlayCloudUrl: (title: string, url: string, serviceLabel: string) => void;
   onRestartNormally: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
-  const [addonsSubTab, setAddonsSubTab] = useState<"addons" | "plugins">("addons");
+  const [addonsSubTab, setAddonsSubTab] = useState<"addons" | "plugins" | "servers">("addons");
   const [searchQuery, setSearchQuery] = useState("");
   const [avatarTargetId, setAvatarTargetId] = useState<string | null>(null);
   const [bgTargetId, setBgTargetId] = useState<string | null>(null);
@@ -954,9 +961,22 @@ export function SettingsView({
                 >
                   {strings.pluginsTitle} ({state.pluginRepos.reduce((acc, r) => acc + r.plugins.length, 0)})
                 </button>
+                <button
+                  className={`q-pill ${addonsSubTab === "servers" ? "active" : ""}`}
+                  onClick={() => setAddonsSubTab("servers")}
+                >
+                  {strings.mediaServersTab}
+                </button>
               </div>
 
-              {addonsSubTab === "addons" ? (
+              {addonsSubTab === "servers" ? (
+                <MediaServersPanel
+                  strings={strings}
+                  signedIn={account.isSignedIn}
+                  onServersChanged={onServersChanged}
+                  onBrowseWebdav={onBrowseWebdav}
+                />
+              ) : addonsSubTab === "addons" ? (
                 <>
                   <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
@@ -1768,6 +1788,15 @@ export function SettingsView({
                         ))}
                       </select>
                     )}
+                    <CollectionTmdbFolderAdder
+                      strings={strings}
+                      onAddFolder={(newFolder) =>
+                        onUpdateState((prev) => ({
+                          ...prev,
+                          collections: upsertCollectionFolder(prev.collections, col.id, newFolder),
+                        }))
+                      }
+                    />
                   </div>
                 ))}
               </section>

@@ -285,3 +285,121 @@ import {
 }
 
 console.log("pinPolicy tests passed (1/1)");
+
+// --- Step 9 (Part B) Continue Watching & Home batch tests ---
+import {
+  buildProgressByTitleKey,
+  continueWatchingDetailItem,
+  continueWatchingTitleId,
+  isManualWatchedMark,
+  latestContinueWatchingCards,
+  LEGACY_MANUAL_WATCHED_DURATION_MS,
+  MANUAL_WATCHED_DURATION_MS,
+  matchingSeriesProgressContentIds,
+  planHomeRowBatches,
+  resolveHeroResumeState,
+  shouldIncludeInContinueWatching,
+} from "../src/data/continueWatching.ts";
+
+function makeProg(overrides) {
+  return {
+    profileId: "main",
+    contentId: "tt0000001:1:1",
+    title: "Demo Show",
+    mediaType: "series",
+    posterUrl: null,
+    backdropUrl: null,
+    positionMs: 120_000,
+    durationMs: 1_800_000,
+    episodeId: "tt0000001:1:1",
+    episodeLabel: "S1E1",
+    updatedAt: 1_000,
+    ...overrides,
+  };
+}
+
+// B1.1 continueWatchingTitleId cases (tt, tmdb, S/E suffix match & mismatch, srv:, dav:)
+{
+  assert.equal(continueWatchingTitleId(makeProg({ contentId: "tt0000001:2:4", episodeLabel: "S2E4" })), "tt0000001");
+  assert.equal(continueWatchingTitleId(makeProg({ contentId: "tmdb:series:42:1:3", episodeLabel: "S1E3" })), "tmdb:series:42");
+  assert.equal(continueWatchingTitleId(makeProg({ contentId: "custom_show:1:3", episodeLabel: "S1E3" })), "custom_show");
+  assert.equal(
+    continueWatchingTitleId(makeProg({ contentId: "custom_show:1:3", episodeLabel: "S1E4" })),
+    "custom_show:1:3",
+    "mismatched S/E suffix must keep raw contentId"
+  );
+  assert.equal(continueWatchingTitleId(makeProg({ contentId: "srv:s1:ep99", episodeLabel: "S1E2" })), "srv:s1:ep99");
+  assert.equal(continueWatchingTitleId(makeProg({ contentId: "dav:s1:abc", episodeLabel: "S1E2" })), "dav:s1:abc");
+}
+
+// B1.2 Grouping keeps ONLY the latest episode per series & opens SERIES Details
+{
+  const ep3 = makeProg({ contentId: "tt0000001:1:3", episodeId: "tt0000001:1:3", episodeLabel: "S1E3", updatedAt: 100 });
+  const ep4 = makeProg({ contentId: "tt0000001:1:4", episodeId: "tt0000001:1:4", episodeLabel: "S1E4", updatedAt: 200 });
+  const movie = makeProg({ contentId: "tt0000002", mediaType: "movie", title: "Demo Movie", episodeId: null, episodeLabel: null, updatedAt: 150 });
+  const cards = latestContinueWatchingCards([ep3, ep4, movie]);
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].contentId, "tt0000001:1:4");
+  assert.equal(cards[1].contentId, "tt0000002");
+
+  const detail = continueWatchingDetailItem(cards[0]);
+  assert.equal(detail.id, "tt0000001");
+  assert.equal(detail.mediaType, "series");
+
+  const allSeriesIds = matchingSeriesProgressContentIds([ep3, ep4, movie], ep4);
+  assert.deepEqual(new Set(allSeriesIds), new Set(["tt0000001:1:3", "tt0000001:1:4"]));
+}
+
+// B1.3 Include rule: finished movie leaves; finished series in player stays as Next Up; manual mark 1001/60000 leaves
+{
+  assert.equal(isManualWatchedMark(MANUAL_WATCHED_DURATION_MS, MANUAL_WATCHED_DURATION_MS), true);
+  assert.equal(isManualWatchedMark(LEGACY_MANUAL_WATCHED_DURATION_MS, LEGACY_MANUAL_WATCHED_DURATION_MS), true);
+  assert.equal(isManualWatchedMark(1_750_000, 1_800_000), false);
+
+  // Finished movie -> excluded
+  assert.equal(
+    shouldIncludeInContinueWatching(makeProg({ mediaType: "movie", contentId: "tt0000002", positionMs: 5_800_000, durationMs: 6_000_000 })),
+    false
+  );
+  // Finished series episode in player -> INCLUDED ("Next up")
+  assert.equal(
+    shouldIncludeInContinueWatching(makeProg({ mediaType: "series", positionMs: 1_760_000, durationMs: 1_800_000 })),
+    true
+  );
+  // Hand-marked watched series episode (1001ms and legacy 60000ms) -> EXCLUDED
+  assert.equal(
+    shouldIncludeInContinueWatching(makeProg({ mediaType: "series", positionMs: 1_001, durationMs: 1_001 })),
+    false
+  );
+  assert.equal(
+    shouldIncludeInContinueWatching(makeProg({ mediaType: "series", positionMs: 60_000, durationMs: 60_000 })),
+    false
+  );
+}
+
+// B1.4 HeroResumeState: episode tag only for series + minutes left
+{
+  const seriesProg = makeProg({ contentId: "tt0000001:2:5", episodeLabel: "S2E5", positionMs: 600_000, durationMs: 2_400_000 });
+  const movieProg = makeProg({ contentId: "tt0000002", mediaType: "movie", episodeId: null, episodeLabel: null, positionMs: 600_000, durationMs: 6_000_000 });
+  const map = buildProgressByTitleKey([seriesProg, movieProg]);
+  const sHero = resolveHeroResumeState({ id: "tt0000001", mediaType: "series", title: "Demo Show", posterUrl: null, backdropUrl: null, logoUrl: null, year: null, rating: null, description: null, genres: [] }, map);
+  assert.equal(sHero?.episodeTag, "S2E5");
+  assert.equal(sHero?.minutesLeft, 30);
+
+  const mHero = resolveHeroResumeState({ id: "tt0000002", mediaType: "movie", title: "Demo Movie", posterUrl: null, backdropUrl: null, logoUrl: null, year: null, rating: null, description: null, genres: [] }, map);
+  assert.equal(mHero?.episodeTag, null);
+  assert.equal(mHero?.minutesLeft, 90);
+}
+
+// B2 Batch planning: first 8 rows, then background batches of 6
+{
+  const keys = Array.from({ length: 17 }, (_, i) => `row_${i + 1}`);
+  const { initial, batches } = planHomeRowBatches(keys, 8, 6);
+  assert.equal(initial.length, 8);
+  assert.equal(batches.length, 2);
+  assert.equal(batches[0].length, 6);
+  assert.equal(batches[1].length, 3);
+  assert.deepEqual([...initial, ...batches.flat()], keys);
+}
+
+console.log("continueWatching & homeBatch tests passed (5/5)");

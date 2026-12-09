@@ -31,6 +31,8 @@ import {
   StreamSource,
   WatchProgressItem,
   formatDuration,
+  isServerStreamRef,
+  resolveDisplayImageUrl,
   upgradeTmdbBackdrop,
 } from "../model/state";
 
@@ -376,7 +378,10 @@ export function DetailView({
   const canResumeHere = effectiveStartMs > 5000;
 
   const resolveSourceIfNeeded = async (src: StreamSource): Promise<StreamSource | null> => {
-    if (src.url && (src.url.startsWith("https://") || src.url.startsWith("http://"))) {
+    if (
+      src.url &&
+      (src.url.startsWith("https://") || src.url.startsWith("http://") || isServerStreamRef(src.url))
+    ) {
       return src;
     }
     if (!src.infoHash) return null;
@@ -401,8 +406,18 @@ export function DetailView({
   };
 
   const launchExternal = async (src: StreamSource) => {
+    if (isServerStreamRef(src.url)) {
+      setExternalMsg(strings.mediaServerExternalDisabled);
+      setTimeout(() => setExternalMsg(null), 4000);
+      return;
+    }
     const ready = await resolveSourceIfNeeded(src);
     if (!ready?.url) return;
+    if (isServerStreamRef(ready.url)) {
+      setExternalMsg(strings.mediaServerExternalDisabled);
+      setTimeout(() => setExternalMsg(null), 4000);
+      return;
+    }
     try {
       const startSec = canResumeHere ? Math.floor(effectiveStartMs / 1000) : 0;
       const appName = await openInExternalPlayer(ready.url, playTitle, startSec);
@@ -414,7 +429,7 @@ export function DetailView({
   };
 
   const triggerPlay = (src: StreamSource) => {
-    if (playbackPrefs.preferredPlayer === "external") {
+    if (playbackPrefs.preferredPlayer === "external" && !isServerStreamRef(src.url)) {
       void launchExternal(src);
       return;
     }
@@ -461,7 +476,7 @@ export function DetailView({
       >
         {displayBackdrop && (
           <img
-            src={displayBackdrop}
+            src={resolveDisplayImageUrl(displayBackdrop) ?? undefined}
             alt=""
             style={{
               position: "absolute",
@@ -484,7 +499,7 @@ export function DetailView({
 
         {displayPoster && (
           <img
-            src={displayPoster}
+            src={resolveDisplayImageUrl(displayPoster) ?? undefined}
             alt={displayTitle}
             style={{
               position: "relative",
@@ -512,7 +527,7 @@ export function DetailView({
         >
           {displayLogo ? (
             <img
-              src={displayLogo}
+              src={resolveDisplayImageUrl(displayLogo) ?? undefined}
               alt={displayTitle}
               onError={() => setLogoImgFailed(true)}
               style={{
@@ -623,7 +638,7 @@ export function DetailView({
                 >
                   {ep.thumbnail && (
                     <img
-                      src={ep.thumbnail}
+                      src={resolveDisplayImageUrl(ep.thumbnail) ?? undefined}
                       alt={ep.title}
                       style={{ width: "100%", height: 112, objectFit: "cover" }}
                     />
@@ -840,7 +855,12 @@ export function DetailView({
                     <Play size={14} fill="currentColor" />
                     <span>{strings.playBtn}</span>
                   </button>
-                  <button className="q-btn" disabled={resolvingHash} onClick={() => void launchExternal(src)}>
+                  <button
+                    className="q-btn"
+                    disabled={resolvingHash || isServerStreamRef(src.url)}
+                    title={isServerStreamRef(src.url) ? strings.mediaServerExternalDisabled : undefined}
+                    onClick={() => void launchExternal(src)}
+                  >
                     <ExternalLink size={14} />
                     <span>{externalPlayerLabel ?? strings.openExternalBtn}</span>
                   </button>
