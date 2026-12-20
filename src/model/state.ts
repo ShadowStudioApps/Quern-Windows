@@ -1,3 +1,4 @@
+import type { AppIconOption } from "../data/appIcons";
 import { AppThemePreset } from "../data/themes";
 import type { Lang } from "../i18n/strings";
 
@@ -287,6 +288,7 @@ export interface DesktopState {
   language: Lang;
   uiScalePercent: number;
   theme: AppThemePreset;
+  appIcon: AppIconOption;
   amoledPureBlack: boolean;
   navigationStyle: NavigationStyle;
   sidebarAutoHide: boolean;
@@ -420,6 +422,7 @@ export const DEFAULT_DESKTOP_STATE: DesktopState = {
   language: "en",
   uiScalePercent: 100,
   theme: "RUBY",
+  appIcon: "AMOLED",
   amoledPureBlack: false,
   navigationStyle: "SIDEBAR_LEFT",
   sidebarAutoHide: false,

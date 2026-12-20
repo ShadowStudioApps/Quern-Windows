@@ -1237,6 +1237,7 @@ pub fn build_settings_desktop_payload(state: &DesktopState, prev_raw: Option<&Va
         .unwrap_or_default();
     values.remove("activeProfileId");
     values.insert("uiScalePercent".into(), json!(state.ui_scale_percent));
+    values.insert("appIcon".into(), json!(crate::normalize_app_icon(&state.app_icon)));
     values.insert("amoledPureBlack".into(), json!(state.amoled_pure_black));
     values.insert("amoledModeVersion".into(), json!(1));
     values.insert("navigationStyle".into(), json!(state.navigation_style));
@@ -2167,6 +2168,9 @@ pub fn apply_settings_desktop(obj: &Value, state: &mut DesktopState) {
     };
     if let Some(scale) = vals.get("uiScalePercent").and_then(|v| v.as_u64()) {
         state.ui_scale_percent = (scale as u32).clamp(75, 100);
+    }
+    if let Some(icon) = vals.get("appIcon").and_then(|v| v.as_str()) {
+        state.app_icon = crate::normalize_app_icon(icon).to_string();
     }
     if vals.get("amoledModeVersion").and_then(|v| v.as_u64()) == Some(1) {
         if let Some(am) = vals.get("amoledPureBlack").and_then(|v| v.as_bool()) {
@@ -3686,11 +3690,23 @@ mod sync_tests {
         // Verify settings_desktop payload stays isolated from shared settings
         let mut st = DesktopState::default();
         st.ui_scale_percent = 85;
+        st.app_icon = "EMERALD".to_string();
         st.navigation_style = "SIDEBAR_COLLAPSED".to_string();
         let payload = build_settings_desktop_payload(&st, None);
         assert_eq!(payload["values"]["uiScalePercent"], 85);
+        assert_eq!(payload["values"]["appIcon"], "EMERALD");
         assert_eq!(payload["values"]["navigationStyle"], "SIDEBAR_COLLAPSED");
         assert!(payload["values"].get("theme").is_none());
+
+        // Legacy/unknown appIcon falls back to AMOLED (Ruby)
+        let mut st2 = DesktopState::default();
+        apply_settings_desktop(&json!({ "values": { "appIcon": "LEGACY_UNKNOWN" } }), &mut st2);
+        assert_eq!(st2.app_icon, "AMOLED");
+        apply_settings_desktop(&json!({ "values": { "appIcon": "ROSE_GOLD" } }), &mut st2);
+        assert_eq!(st2.app_icon, "ROSE_GOLD");
+        // Shared `settings` payload must never contain `appIcon`
+        let shared = build_settings_payload(&st, &meta, None);
+        assert!(shared["values"].get("appIcon").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

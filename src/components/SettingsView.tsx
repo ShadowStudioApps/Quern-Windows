@@ -21,6 +21,7 @@ import {
   Upload,
   User,
 } from "lucide-react";
+import { APP_ICON_OPTIONS, AppIconOption, resolveAppIconOption } from "../data/appIcons";
 import { CRYSTAL_THEMES, AppThemePreset } from "../data/themes";
 import { isProfileLocked, requiresPinForManage } from "../data/pinPolicy";
 import {
@@ -55,6 +56,7 @@ import {
   recordProgressDeletions,
   refreshAllAddons,
   refreshPluginRepos,
+  setWindowAppIcon,
   tmdbGetStatus,
   TmdbPublicStatus,
   tmdbSaveUserConfig,
@@ -1946,6 +1948,112 @@ export function SettingsView({
                     checked={state.amoledPureBlack}
                     onChange={(v) => onUpdateState((prev) => ({ ...prev, amoledPureBlack: v }))}
                   />
+                </div>
+              </section>
+
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div>
+                  <h2 className="q-serif-title" style={{ fontSize: 18, margin: 0 }}>
+                    {strings.appIconTitle}
+                  </h2>
+                  <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--q-text-muted)" }}>
+                    {strings.appIconDesc}
+                  </p>
+                </div>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+                    gap: 10,
+                  }}
+                >
+                  {APP_ICON_OPTIONS.map((opt) => {
+                    const currentIcon = resolveAppIconOption(state.appIcon);
+                    const selected = currentIcon === opt.key;
+                    const label = state.language === "ar" ? opt.labelAr : opt.labelEn;
+                    return (
+                      <button
+                        key={opt.key}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          const key: AppIconOption = opt.key;
+                          onUpdateState((prev) => ({ ...prev, appIcon: key }));
+                          void setWindowAppIcon(key).catch(() => {});
+                        }}
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 9,
+                          padding: 12,
+                          borderRadius: 14,
+                          background: selected ? "var(--q-accent-soft)" : "rgba(255,255,255,0.04)",
+                          border: selected
+                            ? "2px solid var(--q-focus-ring)"
+                            : "1px solid var(--q-border)",
+                          color: "#fff",
+                          cursor: "pointer",
+                          textAlign: "start",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 13, fontWeight: 600 }}>
+                          <span>{label}</span>
+                          {selected && <Check size={14} strokeWidth={2.5} />}
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div
+                            style={{
+                              position: "relative",
+                              width: 52,
+                              height: 52,
+                              borderRadius: 12,
+                              overflow: "hidden",
+                              flexShrink: 0,
+                            }}
+                          >
+                            <img
+                              src={opt.background}
+                              alt=""
+                              style={{
+                                position: "absolute",
+                                inset: 0,
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                transform: "scale(1.5)",
+                              }}
+                            />
+                            <img
+                              src={opt.foreground}
+                              alt=""
+                              style={{
+                                position: "absolute",
+                                inset: 0,
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                transform: "scale(1.5)",
+                              }}
+                            />
+                          </div>
+                          <img
+                            src={opt.banner}
+                            alt=""
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              aspectRatio: "16 / 9",
+                              objectFit: "cover",
+                              borderRadius: 8,
+                              display: "block",
+                            }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                  {strings.appIconExeNote}
                 </div>
               </section>
 

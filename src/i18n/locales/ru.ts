@@ -377,6 +377,9 @@ export const RU_STRINGS: Partial<QuernStrings> = {
   webdavUpFolder: "На уровень выше",
   whosWatching: "Кто смотрит?",
   workedBeforeBadge: "Работало ранее",
+  appIconTitle: "Значок приложения",
+  appIconDesc: "Выберите значок для панели задач и Alt+Tab. Не зависит от темы.",
+  appIconExeNote: "Изменения применяются сразу. Значок ярлыка и .exe обновляется только при новой установке.",
   bgNames: {
     crystal_amber: "Кристальный Закат",
     crystal_amethyst: "Кристальный Аметист",

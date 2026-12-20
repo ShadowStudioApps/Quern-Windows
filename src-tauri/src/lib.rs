@@ -289,6 +289,7 @@ fn default_card_corner() -> String { "rounded".to_string() }
 fn default_cw_sort() -> String { "recent".to_string() }
 fn default_cw_action() -> String { "open_details".to_string() }
 fn default_theme() -> String { "RUBY".to_string() }
+fn default_app_icon() -> String { "AMOLED".to_string() }
 fn default_nav_style() -> String { "SIDEBAR_LEFT".to_string() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +341,8 @@ pub struct DesktopState {
     pub ui_scale_percent: u32,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_app_icon")]
+    pub app_icon: String,
     #[serde(default)]
     pub amoled_pure_black: bool,
     #[serde(default = "default_nav_style")]
@@ -391,6 +394,7 @@ impl Default for DesktopState {
             language: "en".to_string(),
             ui_scale_percent: 100,
             theme: default_theme(),
+            app_icon: default_app_icon(),
             amoled_pure_black: false,
             navigation_style: default_nav_style(),
             sidebar_auto_hide: false,
@@ -2353,11 +2357,61 @@ async fn servers_browse_webdav(
     servers::browse_webdav(&state_dir(), &server_id, path_url.as_deref()).await
 }
 
+/// Maps any stored/synced/legacy app icon key to one of the 8 Android `AppIconOption` values.
+/// Unknown values fall back to `"AMOLED"` (Ruby crystal Q, matching Android's default).
+pub(crate) fn normalize_app_icon(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "SLATE_BLUE" => "SLATE_BLUE",
+        "LIGHT_GRAY" => "LIGHT_GRAY",
+        "AMOLED" => "AMOLED",
+        "OCEAN_BLUE" => "OCEAN_BLUE",
+        "AURORA_GRADIENT" => "AURORA_GRADIENT",
+        "SUNSET_GRADIENT" => "SUNSET_GRADIENT",
+        "EMERALD" => "EMERALD",
+        "ROSE_GOLD" => "ROSE_GOLD",
+        _ => "AMOLED",
+    }
+}
+
+fn runtime_icon_rgba(key: &str) -> &'static [u8] {
+    match normalize_app_icon(key) {
+        "SLATE_BLUE" => include_bytes!("../icons/runtime/slate.rgba"),
+        "LIGHT_GRAY" => include_bytes!("../icons/runtime/platinum.rgba"),
+        "OCEAN_BLUE" => include_bytes!("../icons/runtime/ocean.rgba"),
+        "AURORA_GRADIENT" => include_bytes!("../icons/runtime/aurora.rgba"),
+        "SUNSET_GRADIENT" => include_bytes!("../icons/runtime/sunset.rgba"),
+        "EMERALD" => include_bytes!("../icons/runtime/emerald.rgba"),
+        "ROSE_GOLD" => include_bytes!("../icons/runtime/rosegold.rgba"),
+        _ => include_bytes!("../icons/runtime/glossy.rgba"),
+    }
+}
+
+fn apply_runtime_app_icon(app: &tauri::AppHandle, raw_key: &str) -> Result<String, String> {
+    let key = normalize_app_icon(raw_key);
+    let rgba = runtime_icon_rgba(key);
+    let img = tauri::image::Image::new_owned(rgba.to_vec(), 64, 64);
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_icon(img)
+            .map_err(|e| format!("Failed setting window icon: {e}"))?;
+    }
+    Ok(key.to_string())
+}
+
+#[tauri::command]
+fn set_window_app_icon(app: tauri::AppHandle, app_icon: String) -> Result<String, String> {
+    apply_runtime_app_icon(&app, &app_icon)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
     adopt_stored_theme_conversion_on_startup();
     tauri::Builder::default()
+        .setup(|app| {
+            let saved = read_state_from_disk();
+            let _ = apply_runtime_app_icon(app.handle(), &saved.app_icon);
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("quernsrv", |_ctx, request, responder| {
             let uri = request.uri().to_string();
             let dir = state_dir();
@@ -2394,6 +2448,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_desktop_state,
             save_desktop_state,
+            set_window_app_icon,
             profile_set_pin,
             profile_remove_pin,
             profile_verify_pin,

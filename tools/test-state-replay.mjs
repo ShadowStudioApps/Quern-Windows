@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  APP_ICON_OPTIONS,
+  DEFAULT_APP_ICON,
+  getAppIconDef,
+  resolveAppIconOption,
+} from "../src/data/appIcons.ts";
+import {
   GEM_INACTIVE_HI,
   GEM_INACTIVE_LO,
   GEM_INACTIVE_MID,
@@ -1424,3 +1430,37 @@ console.log("avatars Part B tests passed (1/1)");
   }
 }
 console.log("i18n Part C tests passed (1/1)");
+
+// =========================================================================
+// Fix I1–I4: Sidebar centering CSS, bundled Ruby icon, 8 AppIcon options
+// =========================================================================
+{
+  // I1: CSS uses flexible centering spacers + min-height: 0 + overflow-y: auto + pinned profile card
+  const css = fs.readFileSync(path.resolve("src/styles/quern.css"), "utf8");
+  assert.ok(css.includes(".q-rail-nav::before"), "nav centering spacer ::before");
+  assert.ok(css.includes(".q-rail-nav::after"), "nav centering spacer ::after");
+  assert.ok(css.includes("overflow-y: auto;"), "nav scrolls cleanly on short 600px windows");
+  assert.ok(css.includes("flex-shrink: 0;\n  margin-top: 12px;") || css.includes("flex-shrink: 0;\r\n  margin-top: 12px;"), "profile card stays pinned");
+
+  // I2/I3/I4: All 8 Android options exist in exact order, assets present, unknown falls back to AMOLED (Ruby)
+  assert.equal(APP_ICON_OPTIONS.length, 8);
+  assert.equal(DEFAULT_APP_ICON, "AMOLED");
+  assert.equal(
+    APP_ICON_OPTIONS.map((o) => o.key).join(","),
+    "SLATE_BLUE,LIGHT_GRAY,AMOLED,OCEAN_BLUE,AURORA_GRADIENT,SUNSET_GRADIENT,EMERALD,ROSE_GOLD"
+  );
+  assert.equal(resolveAppIconOption("UNKNOWN_LEGACY"), "AMOLED");
+  assert.equal(resolveAppIconOption(null), "AMOLED");
+  assert.equal(resolveAppIconOption("emerald"), "EMERALD");
+  assert.equal(getAppIconDef("AMOLED").labelEn, "Ruby");
+  assert.equal(getAppIconDef("LIGHT_GRAY").labelEn, "Amethyst");
+  assert.equal(getAppIconDef("OCEAN_BLUE").labelEn, "Topaz");
+  for (const opt of APP_ICON_OPTIONS) {
+    assert.ok(fs.existsSync(path.resolve("public", opt.foreground.replace(/^\//, ""))), `missing fg ${opt.foreground}`);
+    assert.ok(fs.existsSync(path.resolve("public", opt.background.replace(/^\//, ""))), `missing bg ${opt.background}`);
+    assert.ok(fs.existsSync(path.resolve("public", opt.banner.replace(/^\//, ""))), `missing banner ${opt.banner}`);
+    assert.ok(fs.existsSync(path.resolve(`src-tauri/icons/runtime/${opt.variant}.rgba`)), `missing runtime rgba ${opt.variant}`);
+  }
+  assert.ok(fs.existsSync(path.resolve("src-tauri/icons/icon.ico")), "bundled icon.ico missing");
+}
+console.log("sidebar & appIcons Fix I1-I4 tests passed (1/1)");

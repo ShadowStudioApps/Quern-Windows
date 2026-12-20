@@ -377,6 +377,9 @@ export const TR_STRINGS: Partial<QuernStrings> = {
   webdavUpFolder: "Bir üst klasör",
   whosWatching: "Kim izliyor?",
   workedBeforeBadge: "Daha önce çalıştı",
+  appIconTitle: "Uygulama simgesi",
+  appIconDesc: "Görev çubuğu ve Alt+Tab'da görünen simgeyi seçin. Temadan bağımsızdır.",
+  appIconExeNote: "Değişiklikler çalışırken hemen uygulanır. Kısayol ve .exe simgesi yalnızca yeni kurulumla değişir.",
   bgNames: {
     crystal_amber: "Kristal Gün Batımı",
     crystal_amethyst: "Kristal Ametist",

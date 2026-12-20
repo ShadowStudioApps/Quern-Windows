@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { DetectedSkipSegments } from "./skipSegments";
+import { resolveAppIconOption } from "./appIcons";
 import { migrateBackgroundKey, resolveThemePreset } from "./themes";
 import {
   AccountSyncResult,
@@ -38,6 +39,7 @@ export function normalizeLoadedState(loaded: Partial<DesktopState>): DesktopStat
     ...DEFAULT_DESKTOP_STATE,
     ...loaded,
     theme: resolveThemePreset(loaded.theme, accentColor),
+    appIcon: resolveAppIconOption(loaded.appIcon),
     amoledPureBlack: Boolean(loaded.amoledPureBlack),
     profiles,
     navigationStyle: loaded.navigationStyle ?? "SIDEBAR_LEFT",
@@ -403,6 +405,11 @@ export async function consumeCrashRecovery(): Promise<CrashRecoverySnapshot | nu
 export async function buildDiagnosticReport(): Promise<string> {
   if (!isTauriRuntime()) return "Quern Windows Diagnostic Report (browser preview)";
   return invoke<string>("build_diagnostic_report");
+}
+
+export async function setWindowAppIcon(appIcon: string): Promise<string> {
+  if (!isTauriRuntime()) return appIcon;
+  return invoke<string>("set_window_app_icon", { appIcon });
 }
 
 export async function exportStateBackup(): Promise<string> {

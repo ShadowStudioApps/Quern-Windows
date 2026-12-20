@@ -104,6 +104,7 @@ import {
   searchSingleAddon,
   searchSingleServer,
   searchTmdbTitles,
+  setWindowAppIcon,
   serversList,
   WebDavEntry,
 } from "./data/storage";
@@ -509,6 +510,11 @@ export function App() {
   useEffect(() => {
     applyThemeCssVars(effectiveTheme, effectiveAmoled);
   }, [effectiveTheme, effectiveAmoled]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    void setWindowAppIcon(state.appIcon).catch(() => {});
+  }, [loaded, state.appIcon]);
 
   const effectiveLang = resolveEffectiveLang(state.language);
   const isArabic = isRtlLang(state.language);

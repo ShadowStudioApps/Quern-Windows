@@ -377,6 +377,9 @@ export const PT_STRINGS: Partial<QuernStrings> = {
   webdavUpFolder: "Subir um nível",
   whosWatching: "Quem está assistindo?",
   workedBeforeBadge: "Funcionou antes",
+  appIconTitle: "Ícone do aplicativo",
+  appIconDesc: "Escolha o ícone exibido na barra de tarefas e Alt+Tab. Independente do tema.",
+  appIconExeNote: "As alterações valem imediatamente. O ícone do atalho e do .exe só muda com uma nova instalação.",
   bgNames: {
     crystal_amber: "Cristal Pôr do sol",
     crystal_amethyst: "Cristal Ametista",
