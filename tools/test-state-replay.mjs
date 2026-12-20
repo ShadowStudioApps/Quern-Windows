@@ -524,6 +524,15 @@ import {
   assert.equal(isMovieWatched({ id: "tt0000200:1:1", mediaType: "series" }, watchedMovies), false);
   assert.equal(isMovieWatched({ id: "tt0000300", mediaType: "movie" }, watchedMovies), false);
 
+  // Custom raw types: single titles count like movies, episodic custom rows do not.
+  const customRecords = [
+    makeProg({ profileId: "main", contentId: "custom-single", mediaType: "anime", episodeId: null, episodeLabel: null, positionMs: 1001, durationMs: 1001 }),
+    makeProg({ profileId: "main", contentId: "custom-episodic:1:2", mediaType: "anime", episodeId: "custom-episodic:1:2", positionMs: 1001, durationMs: 1001 }),
+  ];
+  const watchedCustom = watchedMovieIdsFromRecords(customRecords, "main");
+  assert.equal(isMovieWatched({ id: "custom-single", mediaType: "anime" }, watchedCustom), true);
+  assert.equal(isMovieWatched({ id: "custom-episodic:1:2", mediaType: "anime" }, watchedCustom), false);
+
   const watchedEps = watchedEpisodeIdsForProfile("main", records);
   assert.equal(watchedEps.has("tt0000200:1:1"), true);
   assert.equal(watchedEps.has("tt0000300"), false);

@@ -33,7 +33,9 @@ export function watchedMovieIdsFromRecords(
   const targetProfile = activeProfileId?.trim();
   for (const r of records) {
     if (targetProfile && r.profileId !== targetProfile) continue;
-    if (r.mediaType === "movie" && isRecordWatched(r.positionMs, r.durationMs)) {
+    const episodic =
+      r.mediaType === "series" || Boolean(r.episodeId?.trim()) || Boolean(r.episodeLabel?.trim());
+    if (!episodic && isRecordWatched(r.positionMs, r.durationMs)) {
       const id = r.contentId.trim();
       if (id) out.add(id);
     }
@@ -42,7 +44,7 @@ export function watchedMovieIdsFromRecords(
 }
 
 export function isMovieWatched(item: MediaItem, watchedMovieIds: Set<string>): boolean {
-  if (item.mediaType !== "movie" || watchedMovieIds.size === 0) return false;
+  if (item.mediaType === "series" || watchedMovieIds.size === 0) return false;
   if (watchedMovieIds.has(item.id)) return true;
   const imdb = item.imdbId?.trim();
   if (imdb && watchedMovieIds.has(imdb)) return true;
