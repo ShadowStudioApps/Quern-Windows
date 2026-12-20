@@ -180,7 +180,7 @@ export function App() {
   const [isLaunchGate, setIsLaunchGate] = useState(true);
   const [unlockedProfileId, setUnlockedProfileId] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<DesktopRuntimeInfo>({
-    appVersion: "1.12.0",
+    appVersion: "1.0.0",
     platform: "windows",
     dataDir: "%APPDATA%\\Quern",
     syncSection: "settings_desktop",

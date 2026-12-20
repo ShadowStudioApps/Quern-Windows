@@ -3,7 +3,7 @@
 Native Windows desktop client for Quern, companion to the Android phone/TV app (`com.quern.app`). Compatible with Stremio addons (protocol v3) and sandboxed JS plugin repositories. Uses the same Quern account service and encrypted sync format (see the Android repo `docs/account-sync-format.md`).
 
 - **Identifier:** `com.quern.windows`
-- **Current version:** `1.12.0`
+- **Current version:** `1.0.0`
 - **Sync isolation:** Desktop settings stay local (`settings_desktop`). `settings_tv` and `settings_phone` are never read or written.
 
 ## Stack

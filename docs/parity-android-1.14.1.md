@@ -1,7 +1,7 @@
 # Quern Windows vs. Quern Android/TV 1.16.1 (`2e61963`) — Parity Audit
 
 Reference Android repo commit: **`2e61963` (v1.16.1)** *(updated from earlier 1.14.1 / `7b6d89b` audit)*.  
-Current Windows repo version: `1.12.0` (`com.quern.windows`).  
+Current Windows repo version: `1.0.0` (`com.quern.windows`).  
 Note: **Kids profiles / age-rating filtering** were intentionally removed in Android `1.13.1` and are **not** planned for Windows (existing synced `isKids`/`kidsMaturityLevel`/`trustedKidsCatalogKeys` fields are ignored).
 
 ---

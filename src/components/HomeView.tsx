@@ -197,7 +197,7 @@ export function HomeView({
         <div className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--q-text-muted)", fontSize: 12.5 }}>
             <Sparkles size={16} />
-            <span>Quern Windows · v1.12.0</span>
+            <span>Quern Windows · v1.0.0</span>
           </div>
           <h1 className="q-serif-title" style={{ fontSize: 32 }}>
             {strings.emptyHomeTitle}
