@@ -4,7 +4,7 @@ A native Windows client for Stremio-compatible addons (protocol v3), Debrid serv
 
 Quern is a client only. It ships with no addons, sources or content: you add your own.
 
-**[Download Quern for Windows v1.0.0 (beta)](https://github.com/ShadowStudioApps/Quern-Windows/releases/download/v1.0.0/Quern-Windows-v1.0.0-setup.exe)** · Windows 10/11, 64-bit · [All releases](https://github.com/ShadowStudioApps/Quern-Windows/releases)
+**[Download Quern for Windows v1.1.0 (beta)](https://github.com/ShadowStudioApps/Quern-Windows/releases/download/v1.1.0/Quern-Windows-v1.1.0-setup.exe)** · Windows 10/11, 64-bit · [All releases](https://github.com/ShadowStudioApps/Quern-Windows/releases)
 
 ![Home](docs/screenshots/home.webp)
 
