@@ -39,6 +39,7 @@ import {
 } from "../data/stateReplay";
 import {
   accountDelete,
+  accountReauthenticate,
   accountSignIn,
   accountSignOut,
   accountSyncNow,
@@ -385,6 +386,28 @@ export function SettingsView({
     setAuthMsg(null);
     try {
       const res = await accountSignIn(email, password);
+      setPassword("");
+      onAccountSynced(res.account, res.state);
+      const errs = res.sectionErrors ?? [];
+      setAuthMsg({
+        ok: errs.length === 0,
+        text:
+          errs.length === 0
+            ? `${strings.signedInAs} ${res.account.email} (${res.state.addons.length} addons, ${res.state.profiles.length} profiles)`
+            : `${strings.signedInAs} ${res.account.email} — partial sync errors: ${errs.join("; ")}`,
+      });
+    } catch (e) {
+      setAuthMsg({ ok: false, text: String(e) });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleReauthenticate = async () => {
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const res = await accountReauthenticate(password);
       setPassword("");
       onAccountSynced(res.account, res.state);
       const errs = res.sectionErrors ?? [];
@@ -755,31 +778,93 @@ export function SettingsView({
 
                 {account.isSignedIn ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    <div
-                      style={{
-                        padding: "12px 14px",
-                        borderRadius: 12,
-                        background: "rgba(16,185,129,0.12)",
-                        border: "1px solid rgba(16,185,129,0.32)",
-                        fontSize: 13.5,
-                      }}
-                    >
-                      <strong>{strings.signedInAs}:</strong> {account.email}
-                    </div>
-                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                      <button className="q-btn primary" disabled={authBusy} onClick={() => void handleSyncNow()}>
-                        <RefreshCw size={15} />
-                        <span>{authBusy ? strings.syncingBtn : strings.syncNowBtn}</span>
-                      </button>
-                      <button className="q-btn danger" disabled={authBusy} onClick={() => setSignOutModal("confirm")}>
-                        <LogOut size={15} />
-                        <span>{strings.signOutBtn}</span>
-                      </button>
-                      <button className="q-btn danger" disabled={authBusy} onClick={() => setDeleteStep(1)}>
-                        <Trash2 size={15} />
-                        <span>{strings.deleteAccountBtn}</span>
-                      </button>
-                    </div>
+                    {account.needsReauth ? (
+                      <div
+                        style={{
+                          padding: "14px 16px",
+                          borderRadius: 12,
+                          background: "rgba(250,204,21,0.12)",
+                          border: "1px solid rgba(250,204,21,0.35)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 10,
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: 14, color: "#fde68a" }}>
+                          {strings.sessionExpiredTitle}
+                        </div>
+                        <div style={{ fontSize: 12.5, color: "#fef3c7", opacity: 0.9 }}>
+                          {strings.sessionExpiredDesc}
+                        </div>
+                        <input
+                          className="q-input"
+                          type="email"
+                          value={account.email}
+                          readOnly
+                          dir="ltr"
+                          style={{ opacity: 0.8 }}
+                        />
+                        <input
+                          className="q-input"
+                          type="password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && password.length >= 8 && !authBusy) {
+                              void handleReauthenticate();
+                            }
+                          }}
+                          placeholder={strings.passwordLabel}
+                          autoComplete="current-password"
+                          dir="ltr"
+                        />
+                        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                          <button
+                            className="q-btn primary"
+                            disabled={authBusy || password.length < 8}
+                            onClick={() => void handleReauthenticate()}
+                          >
+                            <span>{strings.signInAgainBtn}</span>
+                          </button>
+                          <button
+                            className="q-btn danger"
+                            disabled={authBusy}
+                            onClick={() => setSignOutModal("save_failed")}
+                          >
+                            <LogOut size={15} />
+                            <span>{strings.signOutBtn}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div
+                          style={{
+                            padding: "12px 14px",
+                            borderRadius: 12,
+                            background: "rgba(16,185,129,0.12)",
+                            border: "1px solid rgba(16,185,129,0.32)",
+                            fontSize: 13.5,
+                          }}
+                        >
+                          <strong>{strings.signedInAs}:</strong> {account.email}
+                        </div>
+                        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                          <button className="q-btn primary" disabled={authBusy} onClick={() => void handleSyncNow()}>
+                            <RefreshCw size={15} />
+                            <span>{authBusy ? strings.syncingBtn : strings.syncNowBtn}</span>
+                          </button>
+                          <button className="q-btn danger" disabled={authBusy} onClick={() => setSignOutModal("confirm")}>
+                            <LogOut size={15} />
+                            <span>{strings.signOutBtn}</span>
+                          </button>
+                          <button className="q-btn danger" disabled={authBusy} onClick={() => setDeleteStep(1)}>
+                            <Trash2 size={15} />
+                            <span>{strings.deleteAccountBtn}</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 10, maxWidth: 460 }}>

@@ -298,6 +298,9 @@ export interface QuernStrings {
   // Part C (Step 12)
   workedBeforeBadge: string;
   preferredAddonBadge: string;
+  sessionExpiredTitle: string;
+  sessionExpiredDesc: string;
+  signInAgainBtn: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -618,6 +621,9 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     seasonCompleteReplay: "Replay Episode",
     workedBeforeBadge: "Worked before",
     preferredAddonBadge: "Preferred source",
+    sessionExpiredTitle: "Session expired — enter your password",
+    sessionExpiredDesc: "Your local data and unsynced changes are safe. Enter your password to resume syncing.",
+    signInAgainBtn: "Sign in again",
   },
   ar: {
     brand: "QUERN",
@@ -936,5 +942,8 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     seasonCompleteReplay: "إعادة الحلقة",
     workedBeforeBadge: "عمل سابقاً",
     preferredAddonBadge: "المصدر المفضّل",
+    sessionExpiredTitle: "انتهت صلاحية الجلسة — أدخل كلمة المرور",
+    sessionExpiredDesc: "بياناتك المحلية وتعديلاتك غير المتزامنة محفوظة. أدخل كلمة المرور لاستئناف المزامنة.",
+    signInAgainBtn: "تسجيل الدخول مجدداً",
   },
 };

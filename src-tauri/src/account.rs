@@ -4,10 +4,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use tokio::sync::Mutex as AsyncMutex;
 
 // Public Supabase config matching Quern Android (Row Level Security enforces per-user isolation).
 pub(crate) const SUPABASE_URL: &str = "https://xgmrkjtwghmiipfaista.supabase.co";
 pub(crate) const PUBLISHABLE_KEY: &str = "sb_publishable_kjluxzYoZc51QHgtJPwtLA_Ybor3Uax";
+
+/// S3: Global async mutex serializing all refresh-token requests so concurrent 401s
+/// trigger exactly one refresh call and never reuse a stale refresh_token.
+static REFRESH_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+
+fn refresh_lock() -> &'static AsyncMutex<()> {
+    REFRESH_LOCK.get_or_init(|| AsyncMutex::new(()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,6 +27,9 @@ pub struct StoredAccountSession {
     pub access_token: String,
     pub refresh_token: String,
     pub enc_key_b64: String,
+    /// S1: Set ONLY when /auth/v1/token rejects a refresh with `invalid_grant` (HTTP 400/401).
+    #[serde(default)]
+    pub needs_reauth: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -28,6 +41,42 @@ pub struct PublicAccountState {
     pub last_sync_at: u64,
     pub synced_addons_count: usize,
     pub synced_profiles_count: usize,
+    #[serde(default)]
+    pub needs_reauth: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RefreshError {
+    /// Only `invalid_grant` on HTTP 400/401 triggers `needs_reauth`.
+    SessionExpired(String),
+    /// Network errors, 5xx, 429, or other non-invalid_grant responses keep the session valid.
+    Retryable(String),
+}
+
+impl std::fmt::Display for RefreshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RefreshError::SessionExpired(m) | RefreshError::Retryable(m) => f.write_str(m),
+        }
+    }
+}
+
+/// S2: Returns true ONLY when HTTP status is 400 or 401 AND the response body indicates `invalid_grant`.
+pub(crate) fn is_invalid_grant_response(status: u16, body: &str) -> bool {
+    if status != 400 && status != 401 {
+        return false;
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        for key in ["error", "error_code", "code", "error_description", "msg", "message"] {
+            if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                if s.to_ascii_lowercase().contains("invalid_grant") {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    body.to_ascii_lowercase().contains("invalid_grant")
 }
 
 const DPAPI_PREFIX: &str = "dpapi-v1.";
@@ -238,21 +287,53 @@ pub async fn sign_in_email_password(
         access_token,
         refresh_token,
         enc_key_b64: b64url_encode(&derived.enc_key),
+        needs_reauth: false,
     };
     save_session(config_dir, &session)?;
     Ok(session)
 }
 
-pub(crate) async fn refresh_access_token(
+/// R1: Returned when re-auth derives a different encryption key than the stored session.
+const PASSWORD_CHANGED_REAUTH_ERR: &str =
+    "Your password was changed. Use Sign Out, then sign in again with the new password.";
+
+/// S1/R1: Re-authenticates an expired (`needs_reauth`) session using the stored email and password.
+/// - Password changed (`derived.enc_key != stored enc_key_b64`, constant-time): refuses without
+///   hitting `/auth/v1/token` or modifying disk, keeping `needs_reauth = true`.
+/// - Same password & same `user_id`: saves new tokens, clears `needs_reauth`, keeps `enc_key_b64`,
+///   and leaves desktop state, sync meta, dirty maps, tombstones, and all DPAPI files untouched.
+/// - Different `user_id`: refuses without modifying disk state and instructs the user to Sign Out.
+pub(crate) async fn reauthenticate_same_account_at(
+    base_url: &str,
     client: &Client,
     config_dir: &PathBuf,
-    session: &StoredAccountSession,
+    password: String,
 ) -> Result<StoredAccountSession, String> {
-    if session.refresh_token.is_empty() {
-        return Err("Session expired; please sign in again".to_string());
+    let existing = load_session(config_dir)
+        .ok_or_else(|| "No active session to re-authenticate".to_string())?;
+    if password.len() < 8 {
+        return Err("Password must be at least 8 characters".to_string());
     }
-    let url = format!("{SUPABASE_URL}/auth/v1/token?grant_type=refresh_token");
-    let body = serde_json::json!({ "refresh_token": session.refresh_token });
+
+    let clean_email = normalize_email(&existing.email);
+    let email_for_kdf = clean_email.clone();
+    let pass_for_kdf = password.clone();
+    let derived = tokio::task::spawn_blocking(move || derive_keys(&email_for_kdf, &pass_for_kdf))
+        .await
+        .map_err(|e| format!("Key derivation failed: {e}"))?;
+
+    let stored_enc_key = b64url_decode(&existing.enc_key_b64)
+        .map_err(|_| PASSWORD_CHANGED_REAUTH_ERR.to_string())?;
+    if !crate::pin::constant_time_eq(&derived.enc_key, &stored_enc_key) {
+        return Err(PASSWORD_CHANGED_REAUTH_ERR.to_string());
+    }
+
+    let url = format!("{base_url}/auth/v1/token?grant_type=password");
+    let body = serde_json::json!({
+        "email": clean_email,
+        "password": derived.auth_secret,
+    });
+
     let resp = client
         .post(&url)
         .header("apikey", PUBLISHABLE_KEY)
@@ -260,21 +341,145 @@ pub(crate) async fn refresh_access_token(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Network error refreshing session: {e}"))?;
+        .map_err(|e| format!("Network error: {e}"))?;
 
-    if !resp.status().is_success() {
-        return Err("Session expired; please sign in again".to_string());
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error_description")
+                    .or_else(|| v.get("msg"))
+                    .or_else(|| v.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| format!("Sign-in failed ({status})"));
+        return Err(msg);
     }
-    let root: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let mut updated = session.clone();
+
+    let root: Value = serde_json::from_str(&text).map_err(|e| format!("Invalid auth JSON: {e}"))?;
+    let returned_user_id = root["user"]["id"]
+        .as_str()
+        .ok_or("Missing user id")?;
+    if returned_user_id != existing.user_id {
+        return Err(
+            "This sign-in returned a different account. Please use Sign Out first to switch accounts."
+                .to_string(),
+        );
+    }
+
+    let access_token = root["access_token"]
+        .as_str()
+        .ok_or("Missing access_token")?
+        .to_string();
+    let refresh_token = root["refresh_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    let updated = StoredAccountSession {
+        email: existing.email,
+        user_id: existing.user_id,
+        access_token,
+        refresh_token,
+        // Preserve existing encryption key fingerprint on password-reset recovery.
+        enc_key_b64: existing.enc_key_b64,
+        needs_reauth: false,
+    };
+    save_session(config_dir, &updated)?;
+    Ok(updated)
+}
+
+pub async fn reauthenticate_same_account(
+    client: &Client,
+    config_dir: &PathBuf,
+    password: String,
+) -> Result<StoredAccountSession, String> {
+    reauthenticate_same_account_at(SUPABASE_URL, client, config_dir, password).await
+}
+
+/// S2 & S3: Serialized refresh token exchange.
+/// - Holds `REFRESH_LOCK` across reload -> check -> HTTP refresh -> save.
+/// - If disk already holds a newer `access_token` than `failed_session.access_token`, reuses it
+///   without calling `/auth/v1/token`.
+/// - Marks `needs_reauth = true` on disk ONLY on HTTP 400/401 with `invalid_grant`.
+/// - Network errors and 5xx leave the session untouched and return `RefreshError::Retryable`.
+pub(crate) async fn refresh_access_token_at(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    failed_session: &StoredAccountSession,
+) -> Result<StoredAccountSession, RefreshError> {
+    let _guard = refresh_lock().lock().await;
+
+    let disk_session = load_session(config_dir).unwrap_or_else(|| failed_session.clone());
+    // Another concurrent request already refreshed this session -> reuse disk session!
+    if !disk_session.needs_reauth && disk_session.access_token != failed_session.access_token {
+        return Ok(disk_session);
+    }
+    if disk_session.needs_reauth {
+        return Err(RefreshError::SessionExpired(
+            "Session expired — enter your password to sign in again.".to_string(),
+        ));
+    }
+    if disk_session.refresh_token.is_empty() {
+        let mut flagged = disk_session;
+        flagged.needs_reauth = true;
+        let _ = save_session(config_dir, &flagged);
+        return Err(RefreshError::SessionExpired(
+            "Session expired — enter your password to sign in again.".to_string(),
+        ));
+    }
+
+    let url = format!("{base_url}/auth/v1/token?grant_type=refresh_token");
+    let body = serde_json::json!({ "refresh_token": disk_session.refresh_token });
+    let resp = client
+        .post(&url)
+        .header("apikey", PUBLISHABLE_KEY)
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| RefreshError::Retryable(format!("Network error refreshing session: {e}")))?;
+
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        if is_invalid_grant_response(status, &text) {
+            let mut flagged = disk_session;
+            flagged.needs_reauth = true;
+            let _ = save_session(config_dir, &flagged);
+            return Err(RefreshError::SessionExpired(
+                "Session expired — enter your password to sign in again.".to_string(),
+            ));
+        }
+        return Err(RefreshError::Retryable(format!(
+            "Network error refreshing session (HTTP {status}). Please retry."
+        )));
+    }
+
+    let root: Value = serde_json::from_str(&text)
+        .map_err(|e| RefreshError::Retryable(format!("Invalid refresh response: {e}")))?;
+    let mut updated = disk_session;
     if let Some(at) = root["access_token"].as_str() {
         updated.access_token = at.to_string();
     }
     if let Some(rt) = root["refresh_token"].as_str() {
         updated.refresh_token = rt.to_string();
     }
-    save_session(config_dir, &updated)?;
+    updated.needs_reauth = false;
+    save_session(config_dir, &updated).map_err(RefreshError::Retryable)?;
     Ok(updated)
+}
+
+pub(crate) async fn refresh_access_token(
+    client: &Client,
+    config_dir: &PathBuf,
+    session: &StoredAccountSession,
+) -> Result<StoredAccountSession, RefreshError> {
+    refresh_access_token_at(SUPABASE_URL, client, config_dir, session).await
 }
 
 #[cfg(all(test, windows))]
@@ -301,6 +506,7 @@ mod dpapi_session_tests {
             access_token: "dummy-access-token-not-real".to_string(),
             refresh_token: "dummy-refresh-token-not-real".to_string(),
             enc_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+            needs_reauth: false,
         };
 
         // 1. Write legacy plain-text JSON
@@ -330,6 +536,222 @@ mod dpapi_session_tests {
         fs::write(session_file_path(&dir), "dpapi-v1.not_valid_dpapi_blob").expect("write corrupt");
         assert!(load_session(&dir).is_none());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    async fn spawn_mock_auth_server(
+        status: u16,
+        body: String,
+        delay_ms: u64,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>, tokio::task::JoinHandle<()>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                if delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                }
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    _ => "Server Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), hits, handle)
+    }
+
+    fn dummy_session() -> StoredAccountSession {
+        StoredAccountSession {
+            email: "you@example.com".to_string(),
+            user_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            access_token: "old-access-token".to_string(),
+            refresh_token: "old-refresh-token".to_string(),
+            enc_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+            needs_reauth: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn s1_invalid_grant_marks_needs_reauth_and_keeps_session() {
+        let dir = make_temp_dir("s1_invalid_grant");
+        let sess = dummy_session();
+        save_session(&dir, &sess).unwrap();
+
+        let (base_url, _hits, srv) = spawn_mock_auth_server(
+            400,
+            r#"{"error":"invalid_grant","error_description":"Invalid Refresh Token"}"#.to_string(),
+            0,
+        )
+        .await;
+        let err = refresh_access_token_at(&base_url, &Client::new(), &dir, &sess)
+            .await
+            .expect_err("expected SessionExpired");
+        assert!(matches!(err, RefreshError::SessionExpired(_)));
+
+        let after = load_session(&dir).expect("session MUST stay on disk");
+        assert!(after.needs_reauth);
+        assert_eq!(after.user_id, sess.user_id);
+        assert_eq!(after.enc_key_b64, sess.enc_key_b64);
+
+        srv.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s2_server_5xx_is_retryable_and_never_marks_expired() {
+        let dir = make_temp_dir("s2_5xx");
+        let sess = dummy_session();
+        save_session(&dir, &sess).unwrap();
+
+        let (base_url, _hits, srv) =
+            spawn_mock_auth_server(503, r#"{"error":"temporarily_unavailable"}"#.to_string(), 0)
+                .await;
+        let err = refresh_access_token_at(&base_url, &Client::new(), &dir, &sess)
+            .await
+            .expect_err("expected Retryable");
+        assert!(matches!(err, RefreshError::Retryable(_)));
+
+        let after = load_session(&dir).expect("session stays on disk");
+        assert!(!after.needs_reauth);
+
+        srv.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s3_two_concurrent_401_refreshes_make_exactly_one_token_call() {
+        use std::sync::atomic::Ordering;
+        let dir = make_temp_dir("s3_concurrent");
+        let sess = dummy_session();
+        save_session(&dir, &sess).unwrap();
+
+        let (base_url, hits, srv) = spawn_mock_auth_server(
+            200,
+            r#"{"access_token":"new-access-token","refresh_token":"new-refresh-token"}"#.to_string(),
+            80,
+        )
+        .await;
+        let c1 = Client::new();
+        let c2 = Client::new();
+        let b1 = base_url.clone();
+        let b2 = base_url.clone();
+        let d1 = dir.clone();
+        let d2 = dir.clone();
+        let s1 = sess.clone();
+        let s2 = sess.clone();
+        let (r1, r2) = tokio::join!(
+            refresh_access_token_at(&b1, &c1, &d1, &s1),
+            refresh_access_token_at(&b2, &c2, &d2, &s2)
+        );
+        let u1 = r1.expect("first refresh succeeds");
+        let u2 = r2.expect("second refresh reuses disk session");
+        assert_eq!(u1.access_token, "new-access-token");
+        assert_eq!(u2.access_token, "new-access-token");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "must hit /auth/v1/token exactly once");
+
+        srv.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn s1_reauth_same_user_keeps_state_and_different_user_is_refused() {
+        let dir = make_temp_dir("s1_reauth");
+        let mut sess = dummy_session();
+        sess.enc_key_b64 = b64url_encode(&derive_keys(&sess.email, "password123").enc_key);
+        sess.needs_reauth = true;
+        save_session(&dir, &sess).unwrap();
+        let marker_path = dir.join("sync_meta.json");
+        fs::write(&marker_path, r#"{"dirtyPinProfiles":{"main":123}}"#).unwrap();
+
+        // 1. Different user_id MUST be refused without modifying session or dirty marker
+        let (bad_url, _h1, s_bad) = spawn_mock_auth_server(
+            200,
+            r#"{"access_token":"x","refresh_token":"y","user":{"id":"different-user-id"}}"#.to_string(),
+            0,
+        )
+        .await;
+        let err = reauthenticate_same_account_at(&bad_url, &Client::new(), &dir, "password123".to_string())
+            .await
+            .expect_err("different user must be refused");
+        assert!(err.to_lowercase().contains("sign out"));
+        assert!(load_session(&dir).unwrap().needs_reauth);
+        s_bad.abort();
+
+        // 2. Same user_id updates tokens, clears needs_reauth, preserves enc_key_b64 & dirty map
+        let (ok_url, _h2, s_ok) = spawn_mock_auth_server(
+            200,
+            r#"{"access_token":"reauth-at","refresh_token":"reauth-rt","user":{"id":"00000000-0000-0000-0000-000000000001"}}"#.to_string(),
+            0,
+        )
+        .await;
+        let updated = reauthenticate_same_account_at(&ok_url, &Client::new(), &dir, "password123".to_string())
+            .await
+            .expect("same user reauth succeeds");
+        assert!(!updated.needs_reauth);
+        assert_eq!(updated.access_token, "reauth-at");
+        assert_eq!(updated.enc_key_b64, sess.enc_key_b64);
+        assert_eq!(
+            fs::read_to_string(&marker_path).unwrap(),
+            r#"{"dirtyPinProfiles":{"main":123}}"#
+        );
+        s_ok.abort();
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn r1_reauth_changed_password_refuses_and_keeps_needs_reauth() {
+        use std::sync::atomic::Ordering;
+        let dir = make_temp_dir("r1_changed_pw");
+        let mut sess = dummy_session();
+        sess.enc_key_b64 = b64url_encode(&derive_keys(&sess.email, "old-password-1").enc_key);
+        sess.needs_reauth = true;
+        save_session(&dir, &sess).unwrap();
+
+        let (srv_url, hits, srv) = spawn_mock_auth_server(
+            200,
+            r#"{"access_token":"should-not-save","refresh_token":"should-not-save","user":{"id":"00000000-0000-0000-0000-000000000001"}}"#.to_string(),
+            0,
+        )
+        .await;
+
+        let err = reauthenticate_same_account_at(
+            &srv_url,
+            &Client::new(),
+            &dir,
+            "new-password-2".to_string(),
+        )
+        .await
+        .expect_err("changed password must be refused");
+        assert_eq!(err, PASSWORD_CHANGED_REAUTH_ERR);
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "must not send token request");
+
+        let after = load_session(&dir).expect("session must remain on disk");
+        assert!(after.needs_reauth);
+        assert_eq!(after.access_token, sess.access_token);
+        assert_eq!(after.refresh_token, sess.refresh_token);
+        assert_eq!(after.enc_key_b64, sess.enc_key_b64);
+
+        srv.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }

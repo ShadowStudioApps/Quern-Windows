@@ -237,11 +237,33 @@ export function App() {
     };
     window.addEventListener("resize", onResize);
     document.addEventListener("fullscreenchange", onResize);
+    let disposed = false;
+    let unlistenResized: (() => void) | undefined;
+    if (isTauriEnv) {
+      void getCurrentWindow()
+        .onResized(() => {
+          void syncFullscreenState();
+        })
+        .then((fn) => {
+          if (disposed) {
+            fn();
+          } else {
+            unlistenResized = fn;
+          }
+        })
+        .catch(() => {
+          // ignore
+        });
+    }
     return () => {
+      disposed = true;
       window.removeEventListener("resize", onResize);
       document.removeEventListener("fullscreenchange", onResize);
+      if (unlistenResized) {
+        unlistenResized();
+      }
     };
-  }, [syncFullscreenState]);
+  }, [isTauriEnv, syncFullscreenState]);
 
   // Global F11 toggle and conditional Esc exit (only when no player, dialog or text field handles Esc)
   useEffect(() => {
@@ -449,6 +471,7 @@ export function App() {
 
   const pushTimerRef = useRef<number | null>(null);
   const signedInRef = useRef(false);
+  const needsReauthRef = useRef(false);
   const stateRef = useRef(state);
   const localEditSeqRef = useRef(0);
   const updaterLogRef = useRef<LoggedUpdater<DesktopState>[]>([]);
@@ -462,7 +485,8 @@ export function App() {
 
   useEffect(() => {
     signedInRef.current = account.isSignedIn;
-  }, [account.isSignedIn]);
+    needsReauthRef.current = Boolean(account.needsReauth);
+  }, [account.isSignedIn, account.needsReauth]);
 
   const scheduleDebouncedPushRef = useRef<(progressOnly: boolean) => void>(() => {});
 
@@ -484,7 +508,10 @@ export function App() {
           }
         }
       } catch {
-        // ignore transient background sync/push failures
+        // S1/S4: Refresh account state so an invalid_grant immediately flags needsReauth and pauses auto-pushes.
+        void getAccountState().then((acc) => {
+          setAccount(acc);
+        });
       } finally {
         inFlightSyncsRef.current.delete(reqId);
         updaterLogRef.current = trimUpdaterLog(
@@ -496,23 +523,23 @@ export function App() {
     []
   );
 
-  // Periodic two-way sync every 10 minutes while signed in
+  // Periodic two-way sync every 10 minutes while signed in and not paused for re-auth (S4)
   useEffect(() => {
-    if (!loaded || !account.isSignedIn) return;
+    if (!loaded || !account.isSignedIn || account.needsReauth) return;
     const interval = window.setInterval(() => {
       void runTrackedSyncOrPush(() => accountSyncNow());
     }, 10 * 60 * 1000);
     return () => window.clearInterval(interval);
-  }, [loaded, account.isSignedIn, runTrackedSyncOrPush]);
+  }, [loaded, account.isSignedIn, account.needsReauth, runTrackedSyncOrPush]);
 
   const scheduleDebouncedPush = useCallback(
     (progressOnly: boolean) => {
-      if (!signedInRef.current) return;
+      if (!signedInRef.current || needsReauthRef.current) return;
       if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
       const delayMs = progressOnly ? 30_000 : 4_000;
       pushTimerRef.current = window.setTimeout(() => {
         pushTimerRef.current = null;
-        if (!signedInRef.current) return;
+        if (!signedInRef.current || needsReauthRef.current) return;
         void runTrackedSyncOrPush(() => accountPushPending());
       }, delayMs);
     },
@@ -1114,13 +1141,13 @@ export function App() {
 
   return (
     <div className="q-app" style={{ zoom: playback ? "100%" : `${state.uiScalePercent}%` }}>
-      {!playback && (
+      {!playback && !isFullscreen && (
         <TitleBar brand={strings.brand} theme={effectiveTheme} safeMode={safeMode.safeModeActive} />
       )}
       {!playback && (
         <FullscreenButton
           isFullscreen={isFullscreen}
-          topOffsetPx={!pickerOpen && isTopBar ? 104 : 54}
+          topOffsetPx={(!pickerOpen && isTopBar ? 104 : 54) - (isFullscreen ? 38 : 0)}
           enterLabel={strings.enterFullscreen}
           exitLabel={strings.exitFullscreen}
           onToggle={toggleAppFullscreen}

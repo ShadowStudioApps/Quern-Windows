@@ -312,6 +312,7 @@ export interface PublicAccountState {
   lastSyncAt: number;
   syncedAddonsCount: number;
   syncedProfilesCount: number;
+  needsReauth?: boolean;
 }
 
 export interface AccountSyncResult {

@@ -1,5 +1,5 @@
 use crate::account::{
-    clear_session, load_session, refresh_access_token, StoredAccountSession, PUBLISHABLE_KEY,
+    clear_session, load_session, refresh_access_token_at, StoredAccountSession, PUBLISHABLE_KEY,
     SUPABASE_URL,
 };
 use crate::addons::{fetch_manifest_with_client, InstalledAddon};
@@ -1697,6 +1697,7 @@ fn decode_enc_key(session: &StoredAccountSession) -> Result<[u8; 32], String> {
 }
 
 async fn send_authed(
+    base_url: &str,
     client: &Client,
     config_dir: &PathBuf,
     session: &mut StoredAccountSession,
@@ -1708,7 +1709,9 @@ async fn send_authed(
         .await
         .map_err(|e| format!("Sync network error: {e}"))?;
     if resp.status().as_u16() == 401 {
-        *session = refresh_access_token(client, config_dir, session).await?;
+        *session = refresh_access_token_at(base_url, client, config_dir, session)
+            .await
+            .map_err(|e| e.to_string())?;
         resp = build(&session.access_token)
             .header("apikey", PUBLISHABLE_KEY)
             .send()
@@ -1730,7 +1733,7 @@ async fn fetch_sections_from(
         "{base_url}/rest/v1/quern_sync_sections?user_id=eq.{}&section=in.({list})&select=section,revision,encrypted,payload,updated_at",
         urlencoding::encode(&session.user_id)
     );
-    let resp = send_authed(client, config_dir, session, |tok| {
+    let resp = send_authed(base_url, client, config_dir, session, |tok| {
         client.get(&url).header("Authorization", format!("Bearer {tok}"))
     })
     .await?;
@@ -1794,7 +1797,7 @@ async fn upload_section_once(
         })
     };
 
-    let resp = send_authed(client, config_dir, session, |tok| {
+    let resp = send_authed(base_url, client, config_dir, session, |tok| {
         let req = if insert {
             client.post(&url)
         } else {
@@ -2095,7 +2098,7 @@ async fn write_device_row(
         "updated_by": device_id
     });
     let url = format!("{base_url}/rest/v1/quern_sync_sections?on_conflict=user_id,section");
-    let resp = send_authed(client, config_dir, session, |tok| {
+    let resp = send_authed(base_url, client, config_dir, session, |tok| {
         client
             .post(&url)
             .header("Authorization", format!("Bearer {tok}"))
@@ -2127,6 +2130,17 @@ pub async fn sync_all_two_way_locked(
     let (mut session, enc_key, mut working_state, mut meta, now) = {
         let _guard = state_lock.lock().await;
         let session = load_session(config_dir).ok_or("Not signed in")?;
+        if session.needs_reauth {
+            let snapshot = read_disk();
+            return Ok(SyncRunOutcome {
+                session,
+                state: snapshot,
+                state_changed: false,
+                section_errors: vec![
+                    "Session expired — enter your password to sign in again.".to_string(),
+                ],
+            });
+        }
         let enc_key = decode_enc_key(&session)?;
         let mut meta = load_sync_meta(config_dir);
         let now = now_ms();
@@ -2320,6 +2334,17 @@ pub async fn push_pending_sections_locked(
     let (mut session, enc_key, mut working_state, mut meta, now) = {
         let _guard = state_lock.lock().await;
         let session = load_session(config_dir).ok_or("Not signed in")?;
+        if session.needs_reauth {
+            let snapshot = read_disk();
+            return Ok(SyncRunOutcome {
+                session,
+                state: snapshot,
+                state_changed: false,
+                section_errors: vec![
+                    "Session expired — enter your password to sign in again.".to_string(),
+                ],
+            });
+        }
         let enc_key = decode_enc_key(&session)?;
         let mut meta = load_sync_meta(config_dir);
         let now = now_ms();
@@ -2481,16 +2506,25 @@ fn merge_concurrent_disk_tombstones(
     prune_tombstones(meta, now);
 }
 
-/// Sign out: flush pending pushes (unless `force == true`), best-effort server logout,
-/// clear DPAPI session and reset local sync meta while keeping `device_id`.
-pub async fn sign_out_with_flush(
+/// Sign out: flush pending pushes (unless `force == true` or `needs_reauth == true`),
+/// best-effort server logout (skipped when `needs_reauth == true`), clear DPAPI session
+/// and reset local sync meta while keeping `device_id`.
+pub(crate) async fn sign_out_with_flush_at(
+    base_url: &str,
     client: &Client,
     config_dir: &PathBuf,
     state_lock: &AsyncMutex<()>,
     read_disk: impl Fn() -> DesktopState,
     force: bool,
 ) -> Result<(), String> {
-    if !force {
+    let needs_reauth = {
+        let _guard = state_lock.lock().await;
+        load_session(config_dir)
+            .map(|s| s.needs_reauth)
+            .unwrap_or(false)
+    };
+
+    if !force && !needs_reauth {
         let (mut session, enc_key, mut working_state, mut meta, now) = {
             let _guard = state_lock.lock().await;
             let Some(session) = load_session(config_dir) else {
@@ -2505,10 +2539,10 @@ pub async fn sign_out_with_flush(
         };
 
         // Reachability check + flush all dirty sections
-        let _ = fetch_sections_from(SUPABASE_URL, client, config_dir, &mut session, &["settings"]).await?;
+        let _ = fetch_sections_from(base_url, client, config_dir, &mut session, &["settings"]).await?;
         for &(sec, enc) in ACTIVE_SECTIONS {
             let _ = push_section_with_conflict_retry(
-                SUPABASE_URL,
+                base_url,
                 client,
                 config_dir,
                 &mut session,
@@ -2525,14 +2559,16 @@ pub async fn sign_out_with_flush(
         let _ = save_sync_meta(config_dir, &meta);
     }
 
-    if let Some(mut session) = load_session(config_dir) {
-        let logout_url = format!("{SUPABASE_URL}/auth/v1/logout?scope=local");
-        let _ = send_authed(client, config_dir, &mut session, |tok| {
-            client
-                .post(&logout_url)
-                .header("Authorization", format!("Bearer {tok}"))
-        })
-        .await;
+    if !needs_reauth {
+        if let Some(mut session) = load_session(config_dir) {
+            let logout_url = format!("{base_url}/auth/v1/logout?scope=local");
+            let _ = send_authed(base_url, client, config_dir, &mut session, |tok| {
+                client
+                    .post(&logout_url)
+                    .header("Authorization", format!("Bearer {tok}"))
+            })
+            .await;
+        }
     }
 
     let _guard = state_lock.lock().await;
@@ -2542,6 +2578,16 @@ pub async fn sign_out_with_flush(
     servers::clear_all_servers(config_dir);
     let _ = clear_sync_meta_for_sign_out(config_dir);
     Ok(())
+}
+
+pub async fn sign_out_with_flush(
+    client: &Client,
+    config_dir: &PathBuf,
+    state_lock: &AsyncMutex<()>,
+    read_disk: impl Fn() -> DesktopState,
+    force: bool,
+) -> Result<(), String> {
+    sign_out_with_flush_at(SUPABASE_URL, client, config_dir, state_lock, read_disk, force).await
 }
 
 /// Calls Supabase `rpc/quern_delete_my_account`, then clears local session and sync meta (keeping `device_id`).
@@ -2555,7 +2601,7 @@ pub async fn delete_account_remote(
         load_session(config_dir).ok_or("Not signed in")?
     };
     let url = format!("{SUPABASE_URL}/rest/v1/rpc/quern_delete_my_account");
-    let resp = send_authed(client, config_dir, &mut session, |tok| {
+    let resp = send_authed(SUPABASE_URL, client, config_dir, &mut session, |tok| {
         client
             .post(&url)
             .header("Authorization", format!("Bearer {tok}"))
@@ -2627,6 +2673,7 @@ mod sync_tests {
             access_token: "test-access-token".to_string(),
             refresh_token: "test-refresh-token".to_string(),
             enc_key_b64: b64url_encode(enc_key),
+            needs_reauth: false,
         }
     }
 
@@ -4585,5 +4632,92 @@ mod sync_tests {
                 assert!(!s.contains("demo.addon"), "section {sec} leaked preferredAddonId");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn s4_push_pauses_while_needs_reauth_and_keeps_dirty_maps() {
+        let dir = temp_dir("s4_pause_reauth");
+        let enc_key = [91u8; 32];
+        let mut sess = make_test_session(&enc_key);
+        sess.needs_reauth = true;
+        save_session(&dir, &sess).unwrap();
+
+        let mut meta = load_sync_meta(&dir);
+        meta.dirty_pin_profiles.insert("main".to_string(), 1_750_000_000_000);
+        save_sync_meta(&dir, &meta).unwrap();
+
+        let lock = AsyncMutex::new(());
+        let outcome = push_pending_sections_locked(
+            "http://127.0.0.1:1",
+            &Client::new(),
+            &dir,
+            &lock,
+            DesktopState::default,
+            |_| Ok(()),
+        )
+        .await
+        .expect("should pause cleanly without error");
+        assert!(!outcome.state_changed);
+        assert!(outcome.session.needs_reauth);
+        assert!(!outcome.section_errors.is_empty());
+
+        let after_meta = load_sync_meta(&dir);
+        assert!(after_meta.dirty_pin_profiles.contains_key("main"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn r2_sign_out_while_needs_reauth_makes_no_push_request() {
+        let dir = temp_dir("r2_signout_reauth");
+        let enc_key = [7u8; 32];
+        let mut sess = make_test_session(&enc_key);
+        sess.needs_reauth = true;
+        save_session(&dir, &sess).unwrap();
+
+        let mut meta = SyncMeta::default();
+        meta.device_id = "pcdevicekeep".to_string();
+        meta.dirty_pin_profiles.insert("main".to_string(), 123);
+        save_sync_meta(&dir, &meta).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let hits = Arc::new(StdMutex::new(0usize));
+        let hits_bg = hits.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    *hits_bg.lock().unwrap() += 1;
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                        .await;
+                }
+            }
+        });
+
+        let state_lock = AsyncMutex::new(());
+        sign_out_with_flush_at(
+            &base_url,
+            &Client::new(),
+            &dir,
+            &state_lock,
+            DesktopState::default,
+            false,
+        )
+        .await
+        .expect("sign out succeeds without flushing");
+
+        assert_eq!(
+            *hits.lock().unwrap(),
+            0,
+            "must make zero push/logout requests while needs_reauth"
+        );
+        assert!(load_session(&dir).is_none(), "session must be cleared");
+        assert_eq!(load_sync_meta(&dir).device_id, "pcdevicekeep");
+
+        srv.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

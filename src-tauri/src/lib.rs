@@ -11,7 +11,10 @@ mod sync;
 mod tmdb;
 mod trakt;
 
-use account::{load_session, sign_in_email_password, PublicAccountState, SUPABASE_URL};
+use account::{
+    load_session, reauthenticate_same_account, sign_in_email_password, PublicAccountState,
+    SUPABASE_URL,
+};
 use sync::{
     clear_tombstones_for_live_items, delete_account_remote, is_secrets_sync_ready,
     mark_debrid_service_dirty, mark_profile_pin_dirty, mark_server_dirty,
@@ -705,6 +708,7 @@ fn get_account_state() -> PublicAccountState {
             last_sync_at: state.last_sync_at,
             synced_addons_count: state.addons.len(),
             synced_profiles_count: state.profiles.len(),
+            needs_reauth: session.needs_reauth,
         }
     } else {
         PublicAccountState::default()
@@ -736,6 +740,40 @@ async fn account_sign_in(email: String, password: String) -> Result<AccountSyncR
             last_sync_at: outcome.state.last_sync_at,
             synced_addons_count: outcome.state.addons.len(),
             synced_profiles_count: outcome.state.profiles.len(),
+            needs_reauth: outcome.session.needs_reauth,
+        },
+        state: outcome.state,
+        state_changed: outcome.state_changed,
+        section_errors: outcome.section_errors,
+    })
+}
+
+#[tauri::command]
+async fn account_reauthenticate(password: String) -> Result<AccountSyncResult, String> {
+    let dir = state_dir();
+    let client = http_client();
+    let _ = reauthenticate_same_account(&client, &dir, password).await?;
+
+    let outcome = sync_all_two_way_locked(
+        SUPABASE_URL,
+        &client,
+        &dir,
+        env!("CARGO_PKG_VERSION"),
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+    )
+    .await?;
+
+    Ok(AccountSyncResult {
+        account: PublicAccountState {
+            is_signed_in: true,
+            email: outcome.session.email,
+            user_id: outcome.session.user_id,
+            last_sync_at: outcome.state.last_sync_at,
+            synced_addons_count: outcome.state.addons.len(),
+            synced_profiles_count: outcome.state.profiles.len(),
+            needs_reauth: outcome.session.needs_reauth,
         },
         state: outcome.state,
         state_changed: outcome.state_changed,
@@ -766,6 +804,7 @@ async fn account_sync_now() -> Result<AccountSyncResult, String> {
             last_sync_at: outcome.state.last_sync_at,
             synced_addons_count: outcome.state.addons.len(),
             synced_profiles_count: outcome.state.profiles.len(),
+            needs_reauth: outcome.session.needs_reauth,
         },
         state: outcome.state,
         state_changed: outcome.state_changed,
@@ -795,6 +834,7 @@ async fn account_push_pending() -> Result<AccountSyncResult, String> {
             last_sync_at: outcome.state.last_sync_at,
             synced_addons_count: outcome.state.addons.len(),
             synced_profiles_count: outcome.state.profiles.len(),
+            needs_reauth: outcome.session.needs_reauth,
         },
         state: outcome.state,
         state_changed: outcome.state_changed,
@@ -2019,6 +2059,7 @@ pub fn run() {
             get_runtime_info,
             get_account_state,
             account_sign_in,
+            account_reauthenticate,
             account_sync_now,
             account_push_pending,
             account_sign_out,

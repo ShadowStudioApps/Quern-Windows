@@ -166,6 +166,16 @@ export async function accountSignIn(email: string, password: string): Promise<Ac
   };
 }
 
+export async function accountReauthenticate(password: string): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_reauthenticate", { password });
+  return {
+    account: res.account,
+    state: normalizeLoadedState(res.state),
+    stateChanged: Boolean(res.stateChanged),
+    sectionErrors: res.sectionErrors ?? [],
+  };
+}
+
 export async function accountSyncNow(): Promise<AccountSyncResult> {
   const res = await invoke<AccountSyncResult>("account_sync_now");
   return {
