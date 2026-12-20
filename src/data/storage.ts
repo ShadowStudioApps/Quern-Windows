@@ -144,7 +144,7 @@ export async function recordPluginRepoDeletion(repoId: string): Promise<void> {
 export async function getRuntimeInfo(): Promise<DesktopRuntimeInfo> {
   if (!isTauriRuntime()) {
     return {
-      appVersion: "1.12.0",
+      appVersion: "1.0.0",
       platform: "windows",
       dataDir: "%APPDATA%\\Quern",
       syncSection: "settings_desktop",

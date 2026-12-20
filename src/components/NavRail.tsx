@@ -4,6 +4,10 @@ import { AppTab, NavigationStyle, UserProfile } from "../model/state";
 import { GemIcon, GemIconName } from "./GemIcon";
 import { ProfileAvatarCircle } from "./ProfileAvatar";
 
+export const NAV_ICON_SIZE_TOPBAR = 20;
+export const NAV_ICON_SIZE_EXPANDED = 26;
+export const NAV_ICON_SIZE_COLLAPSED = 28;
+
 export function NavRail({
   tab,
   activeProfile,
@@ -60,7 +64,7 @@ export function NavRail({
                 aria-label={label}
                 title={label}
               >
-                {renderIcon(id, 16, active)}
+                {renderIcon(id, NAV_ICON_SIZE_TOPBAR, active)}
                 <span>{label}</span>
               </button>
             );
@@ -103,7 +107,7 @@ export function NavRail({
               aria-label={label}
               title={label}
             >
-              {renderIcon(id, 18, active)}
+              {renderIcon(id, collapsed ? NAV_ICON_SIZE_COLLAPSED : NAV_ICON_SIZE_EXPANDED, active)}
               {!collapsed && <span>{label}</span>}
             </button>
           );

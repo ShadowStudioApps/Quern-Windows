@@ -1441,6 +1441,16 @@ console.log("i18n Part C tests passed (1/1)");
   assert.ok(css.includes(".q-rail-nav::after"), "nav centering spacer ::after");
   assert.ok(css.includes("overflow-y: auto;"), "nav scrolls cleanly on short 600px windows");
   assert.ok(css.includes("flex-shrink: 0;\n  margin-top: 12px;") || css.includes("flex-shrink: 0;\r\n  margin-top: 12px;"), "profile card stays pinned");
+  // S1-S3: Bigger sidebar icon sizes & collapsed rail width/button geometry
+  assert.ok(css.includes("width: 80px;"), "collapsed rail widened to 80px");
+  assert.ok(css.includes("min-height: 48px;"), "rail buttons are at least 48px tall");
+  assert.ok(css.includes(".q-rail.collapsed .q-rail-item"), "collapsed rail centers 48x48 button");
+  const navTsx = fs.readFileSync(path.resolve("src/components/NavRail.tsx"), "utf8");
+  assert.ok(navTsx.includes("NAV_ICON_SIZE_TOPBAR = 20"), "top bar icon size 20px");
+  assert.ok(navTsx.includes("NAV_ICON_SIZE_EXPANDED = 26"), "expanded rail icon size 26px");
+  assert.ok(navTsx.includes("NAV_ICON_SIZE_COLLAPSED = 28"), "collapsed rail icon size 28px");
+  const settingsTsx = fs.readFileSync(path.resolve("src/components/SettingsView.tsx"), "utf8");
+  assert.ok(settingsTsx.includes('<GemIcon name={iconName} active={section === id} theme={state.theme} size={22} />'), "settings rail icon size 22px");
 
   // I2/I3/I4: All 8 Android options exist in exact order, assets present, unknown falls back to AMOLED (Ruby)
   assert.equal(APP_ICON_OPTIONS.length, 8);
@@ -1462,5 +1472,24 @@ console.log("i18n Part C tests passed (1/1)");
     assert.ok(fs.existsSync(path.resolve(`src-tauri/icons/runtime/${opt.variant}.rgba`)), `missing runtime rgba ${opt.variant}`);
   }
   assert.ok(fs.existsSync(path.resolve("src-tauri/icons/icon.ico")), "bundled icon.ico missing");
+  // About card: logo present and no non-comment "1.12.0" string anywhere in src/
+  assert.ok(fs.existsSync(path.resolve("public/shadow_studio_logo.png")), "studio logo missing");
+  const walkSrc = (dir) => {
+    let out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out = out.concat(walkSrc(full));
+      else if (/\.(ts|tsx)$/.test(ent.name)) out.push(full);
+    }
+    return out;
+  };
+  for (const file of walkSrc(path.resolve("src"))) {
+    const text = fs.readFileSync(file, "utf8");
+    const stripped = text
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    assert.ok(!stripped.includes("1.12.0"), `leftover non-comment 1.12.0 in ${file}`);
+  }
 }
 console.log("sidebar & appIcons Fix I1-I4 tests passed (1/1)");

@@ -136,7 +136,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { titleEn: "Diagnostic Report & Version", titleAr: "تقرير التشخيص والإصدار", keywords: "diagnostic crash report about version license تشخيص أعطال إصدار", section: "about" },
 ];
 
-const LICENSES_TEXT = `Quern Windows v1.12.0 — Open-Source Licenses
+const LICENSES_TEXT = `Quern Windows — Open-Source Licenses
 
 • Quern (MIT License)
 • Tauri v2, React 19, Vite, hls.js, lucide-react (MIT / Apache-2.0)
@@ -959,7 +959,7 @@ export function SettingsView({
               className={`q-rail-item ${section === id ? "active" : ""}`}
               onClick={() => setSection(id)}
             >
-              <GemIcon name={iconName} active={section === id} theme={state.theme} size={18} />
+              <GemIcon name={iconName} active={section === id} theme={state.theme} size={22} />
               <span>{label}</span>
             </button>
           ))}
@@ -3135,21 +3135,34 @@ export function SettingsView({
               <h2 className="q-serif-title" style={{ fontSize: 20 }}>
                 {strings.aboutTitle}
               </h2>
-              <div style={{ fontSize: 13.5, lineHeight: 1.8, color: "#cbd5e1" }}>
-                <div>
-                  <strong>Version:</strong> v{runtime.appVersion} (Quern v1.12.0 parity)
-                </div>
-                <div>
-                  <strong>Platform:</strong> {runtime.platform}
-                </div>
-                <div>
-                  <strong>Sync Section:</strong> <code>{runtime.syncSection}</code>
-                </div>
-                <div>
-                  <strong>Data Directory:</strong> <code>{runtime.dataDir}</code>
-                </div>
-                <div style={{ marginTop: 6, fontSize: 12.5, color: "var(--q-text-muted)" }}>
-                  {strings.introDbOdblCredit}
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <img
+                  src="/shadow_studio_logo.png"
+                  alt="SHADOW STUDIO"
+                  width={56}
+                  height={56}
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 12,
+                    objectFit: "contain",
+                    flexShrink: 0,
+                    display: "block",
+                  }}
+                />
+                <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                  <div style={{ fontSize: 16, fontWeight: 900, color: "#fff", lineHeight: 1.25 }}>
+                    Quern Windows v{runtime.appVersion}
+                  </div>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--q-accent)", lineHeight: 1.3 }}>
+                    By SHADOW STUDIO
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--q-text-muted)", lineHeight: 1.4 }}>
+                    {strings.aboutTagline}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--q-text-muted)", lineHeight: 1.4 }}>
+                    {strings.introDbOdblCredit}
+                  </div>
                 </div>
               </div>
 
@@ -3162,6 +3175,30 @@ export function SettingsView({
                   <Info size={15} />
                   <span>{strings.licensesBtn}</span>
                 </button>
+              </div>
+
+              <div
+                style={{
+                  marginTop: 4,
+                  paddingTop: 12,
+                  borderTop: "1px solid var(--q-border)",
+                  fontSize: 11.5,
+                  lineHeight: 1.7,
+                  color: "var(--q-text-muted)",
+                }}
+              >
+                <div style={{ fontWeight: 600, marginBottom: 4, opacity: 0.9 }}>
+                  {strings.aboutTechDetailsLabel}
+                </div>
+                <div>
+                  <strong>Platform:</strong> {runtime.platform}
+                </div>
+                <div>
+                  <strong>Sync Section:</strong> <code>{runtime.syncSection}</code>
+                </div>
+                <div>
+                  <strong>Data Directory:</strong> <code>{runtime.dataDir}</code>
+                </div>
               </div>
             </section>
           )}

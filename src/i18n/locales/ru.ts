@@ -380,6 +380,8 @@ export const RU_STRINGS: Partial<QuernStrings> = {
   appIconTitle: "Значок приложения",
   appIconDesc: "Выберите значок для панели задач и Alt+Tab. Не зависит от темы.",
   appIconExeNote: "Изменения применяются сразу. Значок ярлыка и .exe обновляется только при новой установке.",
+  aboutTagline: "Клиентский медиаплеер для Windows",
+  aboutTechDetailsLabel: "Технические сведения",
   bgNames: {
     crystal_amber: "Кристальный Закат",
     crystal_amethyst: "Кристальный Аметист",

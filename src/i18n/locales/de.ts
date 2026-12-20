@@ -380,6 +380,8 @@ export const DE_STRINGS: Partial<QuernStrings> = {
   appIconTitle: "App-Symbol",
   appIconDesc: "Wähle das Symbol für Taskleiste und Alt+Tab. Unabhängig vom Theme.",
   appIconExeNote: "Änderungen gelten sofort im laufenden Betrieb. Das Symbol der Verknüpfung und .exe ändert sich erst bei einer Neuinstallation.",
+  aboutTagline: "Reiner Client-Medienplayer für Windows",
+  aboutTechDetailsLabel: "Technische Details",
   bgNames: {
     crystal_amber: "Kristall Sonnenuntergang",
     crystal_amethyst: "Kristall Amethyst",

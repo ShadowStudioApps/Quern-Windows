@@ -380,6 +380,8 @@ export const FR_STRINGS: Partial<QuernStrings> = {
   appIconTitle: "Icône de l'application",
   appIconDesc: "Choisissez l'icône affichée dans la barre des tâches et Alt+Tab. Indépendante du thème.",
   appIconExeNote: "Les changements s'appliquent immédiatement. L'icône du raccourci et du fichier .exe ne change qu'avec une nouvelle installation.",
+  aboutTagline: "Lecteur multimédia natif Windows (client uniquement)",
+  aboutTechDetailsLabel: "Détails techniques",
   bgNames: {
     crystal_amber: "Cristal Coucher de soleil",
     crystal_amethyst: "Cristal Améthyste",

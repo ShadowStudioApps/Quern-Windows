@@ -458,6 +458,8 @@ export interface QuernStrings {
   appIconTitle: string;
   appIconDesc: string;
   appIconExeNote: string;
+  aboutTagline: string;
+  aboutTechDetailsLabel: string;
 }
 
 const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
@@ -871,6 +873,8 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     appIconTitle: "App icon",
     appIconDesc: "Choose the icon shown in the taskbar and Alt+Tab. Independent of your theme.",
     appIconExeNote: "Changes take effect immediately while running. The shortcut and .exe icon change only with a new install.",
+    aboutTagline: "Client-only native Windows media player",
+    aboutTechDetailsLabel: "Technical details",
   },
   ar: {
     brand: "QUERN",
@@ -1282,6 +1286,8 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     appIconTitle: "أيقونة التطبيق",
     appIconDesc: "اختر الأيقونة الظاهرة في شريط المهام و Alt+Tab. مستقلة عن الثيم.",
     appIconExeNote: "يُطبّق التغيير فوراً أثناء التشغيل. أيقونة الاختصار وملف .exe تتغيّر فقط مع تثبيت جديد.",
+    aboutTagline: "مشغّل وسائط أصلي لنظام Windows (عميل فقط)",
+    aboutTechDetailsLabel: "تفاصيل تقنية",
   },
 };
 

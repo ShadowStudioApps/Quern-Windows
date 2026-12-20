@@ -172,7 +172,7 @@ html.q-mpv-active .q-app {
 }
 
 .q-rail.collapsed {
-  width: 72px;
+  width: 80px;
   padding: 20px 10px 18px;
   background: linear-gradient(90deg, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.06) 55%, transparent 100%);
 }
@@ -281,12 +281,22 @@ html.q-mpv-active .q-app {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 11px 14px;
+  min-height: 48px;
+  padding: 10px 14px;
   border-radius: 12px;
   font-size: 14px;
   font-weight: 600;
   color: var(--q-text-muted);
   transition: background 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.q-rail.collapsed .q-rail-item {
+  width: 48px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0;
+  margin-inline: auto;
+  justify-content: center;
 }
 
 .q-rail-item:hover {

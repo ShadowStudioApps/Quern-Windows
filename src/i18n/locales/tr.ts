@@ -380,6 +380,8 @@ export const TR_STRINGS: Partial<QuernStrings> = {
   appIconTitle: "Uygulama simgesi",
   appIconDesc: "Görev çubuğu ve Alt+Tab'da görünen simgeyi seçin. Temadan bağımsızdır.",
   appIconExeNote: "Değişiklikler çalışırken hemen uygulanır. Kısayol ve .exe simgesi yalnızca yeni kurulumla değişir.",
+  aboutTagline: "Yalnızca İstemci Tabanlı Yerel Windows Medya Oynatıcı",
+  aboutTechDetailsLabel: "Teknik ayrıntılar",
   bgNames: {
     crystal_amber: "Kristal Gün Batımı",
     crystal_amethyst: "Kristal Ametist",
