@@ -261,7 +261,7 @@ fn default_card_shape() -> String { "portrait".to_string() }
 fn default_card_corner() -> String { "rounded".to_string() }
 fn default_cw_sort() -> String { "recent".to_string() }
 fn default_cw_action() -> String { "open_details".to_string() }
-fn default_theme() -> String { "ONYX".to_string() }
+fn default_theme() -> String { "RUBY".to_string() }
 fn default_nav_style() -> String { "SIDEBAR_LEFT".to_string() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,7 +371,7 @@ impl Default for DesktopState {
                 avatar_color_hex: 0xFF4F46E5,
                 avatar_key: Some("astronaut".to_string()),
                 avatar_url: None,
-                background_key: Some("crystal_onyx".to_string()),
+                background_key: Some("crystal_ruby".to_string()),
                 background_url: None,
                 pin_code: None,
             }],
@@ -438,9 +438,46 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Applies Android 1.16.x theme/background conversion to a loaded state and returns
+/// conversion info when any retired theme or `crystal_*` key changed.
+fn convert_loaded_theme_and_backgrounds(
+    state: &mut DesktopState,
+    raw_json: Option<&serde_json::Value>,
+) -> Option<sync::StoredThemeConversion> {
+    let stored_theme = state.theme.clone();
+    let stored_profiles = state.profiles.clone();
+    let accent = raw_json
+        .and_then(|v| v.get("accentColor"))
+        .and_then(|v| v.as_str());
+    state.theme = sync::resolve_theme_preset(Some(&stored_theme), accent);
+    for p in &mut state.profiles {
+        p.background_key = sync::migrate_background_key(p.background_key.as_deref());
+    }
+    sync::detect_theme_conversion(Some(&stored_theme), &stored_profiles, state)
+}
+
+/// Runs once on startup before any user edit can be saved: converts retired theme names
+/// and `crystal_*` keys, adopts matching sync hashes without uploading, then writes disk state.
+fn adopt_stored_theme_conversion_on_startup() {
+    let path = state_file_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let raw_val = serde_json::from_str::<serde_json::Value>(&raw).ok();
+    let Ok(mut parsed) = serde_json::from_str::<DesktopState>(&raw) else {
+        return;
+    };
+    if let Some(conv) = convert_loaded_theme_and_backgrounds(&mut parsed, raw_val.as_ref()) {
+        if sync::adopt_theme_conversion(&state_dir(), &conv).is_ok() {
+            let _ = write_state_to_disk(&parsed);
+        }
+    }
+}
+
 fn read_state_from_disk() -> DesktopState {
     let path = state_file_path();
     if let Ok(raw) = fs::read_to_string(&path) {
+        let raw_val = serde_json::from_str::<serde_json::Value>(&raw).ok();
         if let Ok(mut parsed) = serde_json::from_str::<DesktopState>(&raw) {
             if parsed.profiles.is_empty() {
                 parsed.profiles = DesktopState::default().profiles;
@@ -448,6 +485,7 @@ fn read_state_from_disk() -> DesktopState {
             if !parsed.profiles.iter().any(|p| p.id == parsed.active_profile_id) {
                 parsed.active_profile_id = parsed.profiles[0].id.clone();
             }
+            let _ = convert_loaded_theme_and_backgrounds(&mut parsed, raw_val.as_ref());
             // Auto-migrate legacy addons saved before supports_subtitles existed
             for addon in &mut parsed.addons {
                 if !addon.supports_subtitles && looks_like_subtitle_addon(addon) {
@@ -1607,6 +1645,7 @@ fn export_state_backup() -> Result<String, String> {
 
 #[tauri::command]
 async fn import_state_backup(json: String) -> Result<DesktopState, String> {
+    let raw_val = serde_json::from_str::<serde_json::Value>(&json).ok();
     let mut parsed: DesktopState =
         serde_json::from_str(&json).map_err(|e| format!("Invalid backup JSON: {e}"))?;
     if parsed.profiles.is_empty() {
@@ -1615,6 +1654,7 @@ async fn import_state_backup(json: String) -> Result<DesktopState, String> {
     if !parsed.profiles.iter().any(|p| p.id == parsed.active_profile_id) {
         parsed.active_profile_id = parsed.profiles[0].id.clone();
     }
+    let _ = convert_loaded_theme_and_backgrounds(&mut parsed, raw_val.as_ref());
     let _guard = state_lock().lock().await;
     // Strip any invalid/unhashed PIN from imported backup; keep only valid PBKDF2 hashes
     // (the user explicitly confirmed importing this backup file).
@@ -2013,6 +2053,7 @@ async fn servers_browse_webdav(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
+    adopt_stored_theme_conversion_on_startup();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("quernsrv", |_ctx, request, responder| {
             let uri = request.uri().to_string();

@@ -380,7 +380,7 @@ export const DEFAULT_HOME_PREFS: HomePreferences = {
 export const DEFAULT_DESKTOP_STATE: DesktopState = {
   language: "en",
   uiScalePercent: 100,
-  theme: "ONYX",
+  theme: "RUBY",
   amoledPureBlack: false,
   navigationStyle: "SIDEBAR_LEFT",
   sidebarAutoHide: false,
@@ -392,7 +392,7 @@ export const DEFAULT_DESKTOP_STATE: DesktopState = {
       avatarColorHex: 0xff4f46e5,
       avatarKey: "astronaut",
       avatarUrl: null,
-      backgroundKey: "crystal_onyx",
+      backgroundKey: "crystal_ruby",
       backgroundUrl: null,
     },
   ],

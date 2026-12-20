@@ -1,4 +1,10 @@
-export type AppThemePreset = "ONYX" | "SLATE" | "SILVER" | "SAPPHIRE" | "AURORA" | "AMBER";
+export type AppThemePreset =
+  | "RUBY"
+  | "AMETHYST"
+  | "AURORA"
+  | "AMBER"
+  | "EMERALD"
+  | "ROSE_GOLD";
 
 export interface CrystalThemeDef {
   id: AppThemePreset;
@@ -12,144 +18,225 @@ export interface CrystalThemeDef {
   surface: string;
   surfaceElevated: string;
   ambientGlow: string;
+  gemHi: string;
+  gemLo: string;
+  borderTint: string;
   backgroundKey: string;
   iconVariant: string;
-  isGlossy: boolean;
-  isMonochrome: boolean;
 }
 
 export const CRYSTAL_THEMES: CrystalThemeDef[] = [
   {
-    id: "ONYX",
-    slug: "onyx",
-    nameEn: "Onyx",
-    nameAr: "أونيكس",
-    accent: "#989DA4",
-    focusRing: "#D4D8DE",
+    id: "RUBY",
+    slug: "ruby",
+    nameEn: "Ruby",
+    nameAr: "ياقوت أحمر",
+    accent: "#FF4D6D",
+    focusRing: "#FFD6DF",
     onAccent: "#070910",
-    background: "#030303",
-    surface: "#0b0c0e",
-    surfaceElevated: "#101112",
-    ambientGlow: "#32353A",
-    backgroundKey: "crystal_onyx",
+    background: "#000000",
+    surface: "#080304",
+    surfaceElevated: "#170A0D",
+    ambientGlow: "#5A1524",
+    gemHi: "#FFD6DF",
+    gemLo: "#A31432",
+    borderTint: "transparent",
+    backgroundKey: "crystal_ruby",
     iconVariant: "glossy",
-    isGlossy: true,
-    isMonochrome: true,
   },
   {
-    id: "SLATE",
-    slug: "slate",
-    nameEn: "Slate",
-    nameAr: "سليت",
-    accent: "#9BB0CA",
-    focusRing: "#CDDDF1",
+    id: "AMETHYST",
+    slug: "amethyst",
+    nameEn: "Amethyst",
+    nameAr: "جمشت",
+    accent: "#C084FC",
+    focusRing: "#F3E3FF",
     onAccent: "#070910",
-    background: "#121C2B",
-    surface: "#152133",
-    surfaceElevated: "#1E2B3C",
-    ambientGlow: "#344761",
-    backgroundKey: "crystal_slate",
-    iconVariant: "slate",
-    isGlossy: false,
-    isMonochrome: false,
-  },
-  {
-    id: "SILVER",
-    slug: "silver",
-    nameEn: "Silver",
-    nameAr: "فضي",
-    accent: "#C4CBD4",
-    focusRing: "#F1F4F7",
-    onAccent: "#070910",
-    background: "#181A1F",
-    surface: "#1E2027",
-    surfaceElevated: "#252830",
-    ambientGlow: "#454953",
-    backgroundKey: "crystal_silver",
+    background: "#0C0A14",
+    surface: "#0C0A14",
+    surfaceElevated: "#1C1729",
+    ambientGlow: "#43256B",
+    gemHi: "#F3E3FF",
+    gemLo: "#6B21A8",
+    borderTint: "transparent",
+    backgroundKey: "crystal_amethyst",
     iconVariant: "platinum",
-    isGlossy: false,
-    isMonochrome: true,
-  },
-  {
-    id: "SAPPHIRE",
-    slug: "sapphire",
-    nameEn: "Sapphire",
-    nameAr: "ياقوت أزرق",
-    accent: "#1FC1FB",
-    focusRing: "#91DFFF",
-    onAccent: "#070910",
-    background: "#021743",
-    surface: "#081F4C",
-    surfaceElevated: "#102951",
-    ambientGlow: "#114B82",
-    backgroundKey: "crystal_sapphire",
-    iconVariant: "ocean",
-    isGlossy: false,
-    isMonochrome: false,
   },
   {
     id: "AURORA",
     slug: "aurora",
     nameEn: "Aurora",
     nameAr: "الشفق",
-    accent: "#9490EF",
-    focusRing: "#C9C4FF",
+    accent: "#3CE5C0",
+    focusRing: "#D4FFF4",
     onAccent: "#070910",
-    background: "#02051C",
-    surface: "#0B0D29",
-    surfaceElevated: "#141536",
-    ambientGlow: "#213E5A",
+    background: "#040B14",
+    surface: "#040B14",
+    surfaceElevated: "#0F1D2A",
+    ambientGlow: "#14505A",
+    gemHi: "#D4FFF4",
+    gemLo: "#117A6B",
+    borderTint: "transparent",
     backgroundKey: "crystal_aurora",
     iconVariant: "aurora",
-    isGlossy: false,
-    isMonochrome: false,
   },
   {
     id: "AMBER",
     slug: "amber",
-    nameEn: "Amber",
-    nameAr: "كهرماني",
-    accent: "#F5D195",
-    focusRing: "#FFE9C6",
+    nameEn: "Sunset",
+    nameAr: "الغروب",
+    accent: "#F2B84B",
+    focusRing: "#FFF2C2",
     onAccent: "#070910",
     background: "#0E0805",
-    surface: "#180F08",
+    surface: "#0E0805",
     surfaceElevated: "#24170D",
     ambientGlow: "#4C3319",
+    gemHi: "#FFF2C2",
+    gemLo: "#B87414",
+    borderTint: "transparent",
     backgroundKey: "crystal_amber",
     iconVariant: "sunset",
-    isGlossy: false,
-    isMonochrome: false,
+  },
+  {
+    id: "EMERALD",
+    slug: "emerald",
+    nameEn: "Emerald",
+    nameAr: "زمرد",
+    accent: "#10B981",
+    focusRing: "#D1FAE5",
+    onAccent: "#070910",
+    background: "#040E0A",
+    surface: "#040E0A",
+    surfaceElevated: "#10201A",
+    ambientGlow: "#0E4A37",
+    gemHi: "#D1FAE5",
+    gemLo: "#047857",
+    borderTint: "transparent",
+    backgroundKey: "crystal_emerald",
+    iconVariant: "emerald",
+  },
+  {
+    id: "ROSE_GOLD",
+    slug: "rosegold",
+    nameEn: "Rose Gold",
+    nameAr: "ذهبي وردي",
+    accent: "#E4A898",
+    focusRing: "#FFF0E6",
+    onAccent: "#070910",
+    background: "#110A0D",
+    surface: "#110A0D",
+    surfaceElevated: "#23181B",
+    ambientGlow: "#5A362F",
+    gemHi: "#FFF0E6",
+    gemLo: "#94554A",
+    borderTint: "transparent",
+    backgroundKey: "crystal_rosegold",
+    iconVariant: "rosegold",
   },
 ];
 
 const THEME_BY_ID = new Map(CRYSTAL_THEMES.map((t) => [t.id, t]));
 
-export function resolveThemePreset(raw: string | null | undefined): AppThemePreset {
-  if (!raw) return "ONYX";
-  const upper = raw.trim().toUpperCase();
-  if (THEME_BY_ID.has(upper as AppThemePreset)) {
-    return upper as AppThemePreset;
+/**
+ * Exact port of Android `AppThemePreset.fromStored(theme, accent)` (v1.16.x).
+ * Returns null for unrecognized theme/accent combinations so callers can keep or default cleanly.
+ */
+export function fromStoredTheme(
+  theme: string | null | undefined,
+  accent?: string | null | undefined
+): AppThemePreset | null {
+  const key = theme?.trim().toUpperCase() ?? "";
+  const current = THEME_BY_ID.has(key as AppThemePreset) ? (key as AppThemePreset) : null;
+  const cleanAccent = accent?.trim() ?? "";
+  const hasExplicitAccent =
+    cleanAccent.length > 0 && cleanAccent.toUpperCase() !== "THEME_DEFAULT";
+
+  if (current && ((key !== "AURORA" && key !== "EMERALD") || !hasExplicitAccent)) {
+    return current;
   }
-  switch (upper) {
+
+  let accentMatch: AppThemePreset | null = null;
+  switch (cleanAccent.toUpperCase()) {
+    case "CRIMSON":
+      accentMatch = "RUBY";
+      break;
+    case "EMERALD":
+      accentMatch = "EMERALD";
+      break;
+    case "OBSIDIAN_VIOLET":
+    case "ICE_GRAY":
+      accentMatch = "AMETHYST";
+      break;
+    case "OCEAN_BLUE":
+    case "CYAN":
+    case "SLATE_BLUE":
+    case "AURORA_MINT":
+      accentMatch = "AURORA";
+      break;
+    case "AMBER_GOLD":
+    case "EMBER_ORANGE":
+      accentMatch = "AMBER";
+      break;
+    default:
+      accentMatch = null;
+      break;
+  }
+  if (accentMatch) return accentMatch;
+
+  switch (key) {
+    case "ONYX":
     case "GLOSSY_BLACK":
-      return "ONYX";
+    case "CRIMSON":
+      return "RUBY";
+    case "SLATE":
     case "LIGHT_DARK_BLUE":
-      return "SLATE";
-    case "LIGHT_GRAY":
-      return "SILVER";
+    case "SAPPHIRE":
     case "OCEAN_BLUE":
     case "MIDNIGHT_CONSOLE":
-      return "SAPPHIRE";
-    case "EMERALD":
-    case "OBSIDIAN_VIOLET":
+    case "AURORA":
       return "AURORA";
-    case "CRIMSON":
+    case "SILVER":
+    case "LIGHT_GRAY":
+    case "OBSIDIAN_VIOLET":
+      return "AMETHYST";
+    case "EMERALD":
+      return "EMERALD";
     case "AMBER_GOLD":
     case "EMBER":
+    case "SUNSET":
       return "AMBER";
+    case "ROSEGOLD":
+      return "ROSE_GOLD";
     default:
-      return "ONYX";
+      return null;
+  }
+}
+
+export function resolveThemePreset(
+  raw: string | null | undefined,
+  accent?: string | null | undefined
+): AppThemePreset {
+  return fromStoredTheme(raw, accent) ?? "RUBY";
+}
+
+/**
+ * Exact port of Android `AppThemePreset.migrateBackgroundKey(key)`.
+ * Maps retired crystal wallpaper keys to their 1.16.x replacements while leaving
+ * current crystal keys, code-drawn backgrounds, custom image URLs, and null/blank untouched.
+ */
+export function migrateBackgroundKey(key: string | null | undefined): string | null | undefined {
+  switch (key) {
+    case "crystal_onyx":
+      return "crystal_ruby";
+    case "crystal_slate":
+      return "crystal_aurora";
+    case "crystal_silver":
+      return "crystal_amethyst";
+    case "crystal_sapphire":
+      return "crystal_aurora";
+    default:
+      return key;
   }
 }
 
@@ -172,7 +259,7 @@ export function applyThemeCssVars(themeId: AppThemePreset, amoledPureBlack: bool
   const [er, eg, eb] = hexToRgb(def.surfaceElevated);
   const [ar, ag, ab] = hexToRgb(def.accent);
 
-  const isGlossy = def.id === "ONYX" && !amoledPureBlack;
+  const isGlossy = def.id === "RUBY" && !amoledPureBlack;
   const surfAlpha = isGlossy ? 0.64 : 0.58;
   const elevAlpha = isGlossy ? 0.74 : 0.68;
 
@@ -189,10 +276,13 @@ export function applyThemeCssVars(themeId: AppThemePreset, amoledPureBlack: bool
     amoledPureBlack ? "#101010" : `rgba(${er}, ${eg}, ${eb}, ${elevAlpha})`
   );
   root.style.setProperty("--q-border", amoledPureBlack ? "#373737" : "rgba(255, 255, 255, 0.11)");
+  root.style.setProperty("--q-border-tint", def.borderTint);
   root.style.setProperty("--q-border-strong", amoledPureBlack ? "#525252" : `rgba(${ar}, ${ag}, ${ab}, 0.48)`);
   root.style.setProperty("--q-accent", def.accent);
   root.style.setProperty("--q-focus-ring", def.focusRing);
   root.style.setProperty("--q-accent-ink", def.onAccent);
   root.style.setProperty("--q-ambient-glow", def.ambientGlow);
+  root.style.setProperty("--q-gem-hi", def.gemHi);
+  root.style.setProperty("--q-gem-lo", def.gemLo);
   root.style.setProperty("--q-accent-soft", `rgba(${ar}, ${ag}, ${ab}, 0.16)`);
 }

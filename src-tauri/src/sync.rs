@@ -36,11 +36,223 @@ pub const ACTIVE_SECTIONS: &[(&str, bool)] = &[
     ("progress", true),
 ];
 
+pub const RETIRED_THEMES: &[&str] = &["ONYX", "SLATE", "SILVER", "SAPPHIRE"];
+const KEY_ADDED_AFTER_1_14: &str = "seekPreviewImagesEnabled";
+
 pub fn is_known_android_theme(theme: &str) -> bool {
     matches!(
         theme.trim().to_ascii_uppercase().as_str(),
-        "ONYX" | "SLATE" | "SILVER" | "SAPPHIRE" | "AURORA" | "AMBER"
+        "RUBY" | "AMETHYST" | "AURORA" | "AMBER" | "EMERALD" | "ROSE_GOLD"
     )
+}
+
+/// Exact port of Android `AppThemePreset.fromStored(theme, accent)` (v1.16.x).
+pub fn from_stored_theme(theme: Option<&str>, accent: Option<&str>) -> Option<&'static str> {
+    let key = theme.unwrap_or("").trim().to_ascii_uppercase();
+    let current = match key.as_str() {
+        "RUBY" => Some("RUBY"),
+        "AMETHYST" => Some("AMETHYST"),
+        "AURORA" => Some("AURORA"),
+        "AMBER" => Some("AMBER"),
+        "EMERALD" => Some("EMERALD"),
+        "ROSE_GOLD" => Some("ROSE_GOLD"),
+        _ => None,
+    };
+    let clean_accent = accent.unwrap_or("").trim();
+    let has_explicit_accent =
+        !clean_accent.is_empty() && !clean_accent.eq_ignore_ascii_case("THEME_DEFAULT");
+    if let Some(c) = current {
+        if (key != "AURORA" && key != "EMERALD") || !has_explicit_accent {
+            return Some(c);
+        }
+    }
+    let accent_match = match clean_accent.to_ascii_uppercase().as_str() {
+        "CRIMSON" => Some("RUBY"),
+        "EMERALD" => Some("EMERALD"),
+        "OBSIDIAN_VIOLET" | "ICE_GRAY" => Some("AMETHYST"),
+        "OCEAN_BLUE" | "CYAN" | "SLATE_BLUE" | "AURORA_MINT" => Some("AURORA"),
+        "AMBER_GOLD" | "EMBER_ORANGE" => Some("AMBER"),
+        _ => None,
+    };
+    accent_match.or(match key.as_str() {
+        "ONYX" | "GLOSSY_BLACK" | "CRIMSON" => Some("RUBY"),
+        "SLATE" | "LIGHT_DARK_BLUE" | "SAPPHIRE" | "OCEAN_BLUE" | "MIDNIGHT_CONSOLE"
+        | "AURORA" => Some("AURORA"),
+        "SILVER" | "LIGHT_GRAY" | "OBSIDIAN_VIOLET" => Some("AMETHYST"),
+        "EMERALD" => Some("EMERALD"),
+        "AMBER_GOLD" | "EMBER" | "SUNSET" => Some("AMBER"),
+        "ROSEGOLD" => Some("ROSE_GOLD"),
+        _ => None,
+    })
+}
+
+pub fn resolve_theme_preset(theme: Option<&str>, accent: Option<&str>) -> String {
+    from_stored_theme(theme, accent)
+        .unwrap_or("RUBY")
+        .to_string()
+}
+
+/// Exact port of Android `AppThemePreset.migrateBackgroundKey(key)` (v1.16.x).
+pub fn migrate_background_key(key: Option<&str>) -> Option<String> {
+    let raw = key?;
+    let mapped = match raw {
+        "crystal_onyx" => "crystal_ruby",
+        "crystal_slate" => "crystal_aurora",
+        "crystal_silver" => "crystal_amethyst",
+        "crystal_sapphire" => "crystal_aurora",
+        other => other,
+    };
+    Some(mapped.to_string())
+}
+
+/// What loading converted on its own: retired theme names and `crystal_*` background keys.
+#[derive(Debug, Clone)]
+pub struct StoredThemeConversion {
+    pub converted_state: DesktopState,
+    pub stored_theme: Option<String>,
+    pub stored_profiles: Option<Vec<UserProfile>>,
+}
+
+/// Port of Android `ThemeConversionSync.detect(...)`.
+pub fn detect_theme_conversion(
+    stored_theme: Option<&str>,
+    stored_profiles: &[UserProfile],
+    loaded: &DesktopState,
+) -> Option<StoredThemeConversion> {
+    let theme = stored_theme
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|t| RETIRED_THEMES.contains(&t.as_str()) && t != &loaded.theme);
+    let profiles = if stored_profiles.iter().any(|p| {
+        migrate_background_key(p.background_key.as_deref()).as_deref()
+            != p.background_key.as_deref()
+    }) {
+        Some(stored_profiles.to_vec())
+    } else {
+        None
+    };
+    if theme.is_none() && profiles.is_none() {
+        return None;
+    }
+    Some(StoredThemeConversion {
+        converted_state: loaded.clone(),
+        stored_theme: theme,
+        stored_profiles: profiles,
+    })
+}
+
+/// Port of Android `ThemeConversionSync.settingsBefore(...)`.
+pub fn theme_conversion_settings_before(converted: &Value, stored_theme: &str) -> Vec<Value> {
+    let mut root = converted.as_object().cloned().unwrap_or_default();
+    let values = root
+        .get("values")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut before_values = Map::new();
+    for (k, v) in values {
+        if k == "theme" {
+            before_values.insert(k, json!(stored_theme));
+        } else {
+            before_values.insert(k, v);
+        }
+    }
+    let mut before_without_1_14 = before_values.clone();
+    before_without_1_14.remove(KEY_ADDED_AFTER_1_14);
+
+    let mut r1 = root.clone();
+    r1.insert("values".into(), Value::Object(before_values));
+    root.insert("values".into(), Value::Object(before_without_1_14));
+    vec![Value::Object(r1), Value::Object(root)]
+}
+
+/// Port of Android `ThemeConversionSync.rebasedHash(...)`.
+pub fn rebased_hash_for_conversion(
+    saved_hash: &str,
+    before_hashes: &[String],
+    converted_hash: &str,
+) -> Option<String> {
+    if !saved_hash.is_empty()
+        && saved_hash != converted_hash
+        && before_hashes.iter().any(|b| b == saved_hash)
+    {
+        Some(converted_hash.to_string())
+    } else {
+        None
+    }
+}
+
+/// Moves a section's saved hash (and `last_synced_theme` / `raw_sections`) to the converted
+/// data ONLY when that saved hash matched the data before conversion. Returns the number
+/// of rebased sections.
+pub fn adopt_theme_conversion(
+    config_dir: &PathBuf,
+    conversion: &StoredThemeConversion,
+) -> Result<usize, String> {
+    let mut meta = load_sync_meta(config_dir);
+    let mut rebased_count = 0usize;
+
+    if let Some(ref stored_theme) = conversion.stored_theme {
+        let prev_raw = meta.raw_sections.get("settings").cloned();
+        let converted_payload = build_settings_payload_with_forced_theme(
+            &conversion.converted_state,
+            &meta,
+            prev_raw.as_ref(),
+            Some(&conversion.converted_state.theme),
+        );
+        let converted_hash = hash_json(&converted_payload);
+        let before_hashes: Vec<String> =
+            theme_conversion_settings_before(&converted_payload, stored_theme)
+                .iter()
+                .map(hash_json)
+                .collect();
+        let saved_hash = meta
+            .hashes
+            .get("settings")
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        if let Some(new_hash) =
+            rebased_hash_for_conversion(saved_hash, &before_hashes, &converted_hash)
+        {
+            meta.hashes.insert("settings".to_string(), new_hash);
+            meta.raw_sections
+                .insert("settings".to_string(), converted_payload);
+            if meta
+                .last_synced_theme
+                .as_deref()
+                .map(|t| t.eq_ignore_ascii_case(stored_theme))
+                .unwrap_or(false)
+            {
+                meta.last_synced_theme = Some(conversion.converted_state.theme.clone());
+            }
+            rebased_count += 1;
+        }
+    }
+
+    if let Some(ref stored_profiles) = conversion.stored_profiles {
+        let prev_raw = meta.raw_sections.get("profiles").cloned();
+        let before_payload = build_profiles_payload_from(stored_profiles, prev_raw.as_ref());
+        let converted_payload = build_profiles_payload(&conversion.converted_state, prev_raw.as_ref());
+        let before_hash = hash_json(&before_payload);
+        let converted_hash = hash_json(&converted_payload);
+        let saved_hash = meta
+            .hashes
+            .get("profiles")
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        if let Some(new_hash) =
+            rebased_hash_for_conversion(saved_hash, &[before_hash], &converted_hash)
+        {
+            meta.hashes.insert("profiles".to_string(), new_hash);
+            meta.raw_sections
+                .insert("profiles".to_string(), converted_payload);
+            rebased_count += 1;
+        }
+    }
+
+    if rebased_count > 0 {
+        save_sync_meta(config_dir, &meta)?;
+    }
+    Ok(rebased_count)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -370,7 +582,7 @@ pub fn build_addons_payload(state: &DesktopState, prev_raw: Option<&Value>) -> V
     Value::Object(root)
 }
 
-pub fn build_profiles_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+pub fn build_profiles_payload_from(profiles: &[UserProfile], prev_raw: Option<&Value>) -> Value {
     let mut root = base_object(prev_raw);
     let prev_by_id: HashMap<String, Map<String, Value>> = prev_raw
         .and_then(|v| v["profiles"].as_array())
@@ -385,8 +597,7 @@ pub fn build_profiles_payload(state: &DesktopState, prev_raw: Option<&Value>) ->
         })
         .unwrap_or_default();
 
-    let profiles_arr: Vec<Value> = state
-        .profiles
+    let profiles_arr: Vec<Value> = profiles
         .iter()
         .map(|p| {
             let mut obj = prev_by_id.get(&p.id).cloned().unwrap_or_default();
@@ -404,6 +615,10 @@ pub fn build_profiles_payload(state: &DesktopState, prev_raw: Option<&Value>) ->
     root.insert("formatVersion".into(), json!(1));
     root.insert("profiles".into(), Value::Array(profiles_arr));
     Value::Object(root)
+}
+
+pub fn build_profiles_payload(state: &DesktopState, prev_raw: Option<&Value>) -> Value {
+    build_profiles_payload_from(&state.profiles, prev_raw)
 }
 
 pub fn build_favorites_payload(
@@ -666,10 +881,11 @@ pub fn build_plugins_payload(
 /// B4: Shared `settings` only writes `theme` or `language` when the PC user actually
 /// changed that field since the last pull (or when the remote had no value yet).
 /// Remote values like `SYSTEM` or `FRENCH` are preserved verbatim when only theme changes.
-pub fn build_settings_payload(
+fn build_settings_payload_with_forced_theme(
     state: &DesktopState,
     meta: &SyncMeta,
     prev_raw: Option<&Value>,
+    forced_theme: Option<&str>,
 ) -> Value {
     let mut root = base_object(prev_raw);
     let mut values = prev_raw
@@ -677,14 +893,18 @@ pub fn build_settings_payload(
         .cloned()
         .unwrap_or_default();
 
-    let upper_theme = state.theme.trim().to_ascii_uppercase();
-    let theme_changed = meta
-        .last_synced_theme
-        .as_deref()
-        .map(|prev| !prev.eq_ignore_ascii_case(&upper_theme))
-        .unwrap_or(!values.contains_key("theme"));
-    if theme_changed && is_known_android_theme(&upper_theme) {
-        values.insert("theme".into(), json!(upper_theme));
+    if let Some(ft) = forced_theme {
+        values.insert("theme".into(), json!(ft));
+    } else {
+        let upper_theme = state.theme.trim().to_ascii_uppercase();
+        let theme_changed = meta
+            .last_synced_theme
+            .as_deref()
+            .map(|prev| !prev.eq_ignore_ascii_case(&upper_theme))
+            .unwrap_or(!values.contains_key("theme"));
+        if theme_changed && is_known_android_theme(&upper_theme) {
+            values.insert("theme".into(), json!(upper_theme));
+        }
     }
 
     let lang_changed = meta
@@ -704,6 +924,14 @@ pub fn build_settings_payload(
     root.insert("formatVersion".into(), json!(1));
     root.insert("values".into(), Value::Object(values));
     Value::Object(root)
+}
+
+pub fn build_settings_payload(
+    state: &DesktopState,
+    meta: &SyncMeta,
+    prev_raw: Option<&Value>,
+) -> Value {
+    build_settings_payload_with_forced_theme(state, meta, prev_raw, None)
 }
 
 /// PC-only device-class settings (`settings_desktop`). Never includes `activeProfileId`,
@@ -1326,7 +1554,7 @@ pub fn apply_resolved_section_to_state(
                                         .as_str()
                                         .filter(|u| u.to_lowercase().starts_with("https://"))
                                         .map(|s| s.to_string()),
-                                    background_key: p["backgroundKey"].as_str().map(|s| s.to_string()),
+                                    background_key: migrate_background_key(p["backgroundKey"].as_str()),
                                     background_url: p["backgroundUrl"]
                                         .as_str()
                                         .filter(|u| u.to_lowercase().starts_with("https://"))
@@ -1379,11 +1607,11 @@ pub fn apply_resolved_section_to_state(
                     }
                 }
                 "settings" => {
-                    if let Some(theme) = raw["values"]["theme"].as_str() {
-                        let upper = theme.trim().to_ascii_uppercase();
-                        if is_known_android_theme(&upper) {
-                            state.theme = upper;
-                        }
+                    if let Some(resolved) = from_stored_theme(
+                        raw["values"]["theme"].as_str(),
+                        raw["values"]["accentColor"].as_str(),
+                    ) {
+                        state.theme = resolved.to_string();
                     }
                     if let Some(lang) = raw["values"]["language"].as_str() {
                         match lang.trim().to_ascii_uppercase().as_str() {
@@ -2682,7 +2910,7 @@ mod sync_tests {
         let now = 1_750_000_000_000u64;
         let mut state = DesktopState::default();
         state.language = "ar".to_string();
-        state.theme = "SAPPHIRE".to_string();
+        state.theme = "EMERALD".to_string();
         state.ui_scale_percent = 90;
         state.amoled_pure_black = true;
         state.navigation_style = "TOP_BAR".to_string();
@@ -2700,7 +2928,7 @@ mod sync_tests {
             avatar_color_hex: 0xFF123456,
             avatar_key: Some("astronaut".to_string()),
             avatar_url: None,
-            background_key: Some("crystal_sapphire".to_string()),
+            background_key: Some("crystal_emerald".to_string()),
             background_url: None,
             pin_code: None,
         }];
@@ -2809,13 +3037,13 @@ mod sync_tests {
             &mut meta,
             now,
         );
-        assert_eq!(state.theme, "SAPPHIRE");
+        assert_eq!(state.theme, "AURORA");
         assert_eq!(state.language, "en");
 
         // User changes theme on Windows; Android-only keys must survive
-        state.theme = "AURORA".to_string();
+        state.theme = "AMETHYST".to_string();
         let rebuilt = build_settings_payload(&state, &meta, meta.raw_sections.get("settings"));
-        assert_eq!(rebuilt["values"]["theme"], "AURORA");
+        assert_eq!(rebuilt["values"]["theme"], "AMETHYST");
         assert_eq!(rebuilt["values"]["playerBufferMs"], 45000);
         assert_eq!(rebuilt["values"]["androidTvOnlyFlag"], true);
     }
@@ -3332,12 +3560,12 @@ mod sync_tests {
         let mut state = DesktopState::default();
         let mut meta = SyncMeta::default();
 
-        // Remote has language "SYSTEM" and theme "ONYX"
+        // Remote has language "SYSTEM" and theme "RUBY"
         let remote_settings = json!({
             "version": 1,
             "values": {
                 "language": "SYSTEM",
-                "theme": "ONYX"
+                "theme": "RUBY"
             }
         });
         apply_resolved_section_to_state(
@@ -3362,7 +3590,7 @@ mod sync_tests {
         // Unrecognized theme value must never be written to remote settings
         state.theme = "UNKNOWN_DESKTOP_THEME".to_string();
         let payload2 = build_settings_payload(&state, &meta, meta.raw_sections.get("settings"));
-        assert_eq!(payload2["values"]["theme"], "ONYX");
+        assert_eq!(payload2["values"]["theme"], "RUBY");
 
         // Explicit PC language change to Arabic maps to Android enum "ARABIC"
         state.language = "ar".to_string();
@@ -4716,6 +4944,201 @@ mod sync_tests {
         );
         assert!(load_session(&dir).is_none(), "session must be cleared");
         assert_eq!(load_sync_meta(&dir).device_id, "pcdevicekeep");
+
+        srv.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t2_from_stored_theme_and_migrate_background_key_match_android() {
+        // Current 6 presets without explicit accent
+        for preset in ["RUBY", "AMETHYST", "AURORA", "AMBER", "EMERALD", "ROSE_GOLD"] {
+            assert_eq!(from_stored_theme(Some(preset), None), Some(preset));
+            assert_eq!(
+                from_stored_theme(Some(&preset.to_lowercase()), Some("THEME_DEFAULT")),
+                Some(preset)
+            );
+        }
+        // AURORA & EMERALD with explicit accent let accent win (exact Android rule)
+        assert_eq!(from_stored_theme(Some("AURORA"), Some("EMERALD")), Some("EMERALD"));
+        assert_eq!(from_stored_theme(Some("EMERALD"), Some("CRIMSON")), Some("RUBY"));
+        assert_eq!(from_stored_theme(Some("EMERALD"), Some("OCEAN_BLUE")), Some("AURORA"));
+        assert_eq!(from_stored_theme(Some("AURORA"), Some("AMBER_GOLD")), Some("AMBER"));
+        assert_eq!(from_stored_theme(Some("AURORA"), Some("ICE_GRAY")), Some("AMETHYST"));
+        // Non-AURORA/EMERALD current preset ignores explicit accent
+        assert_eq!(from_stored_theme(Some("RUBY"), Some("OCEAN_BLUE")), Some("RUBY"));
+        assert_eq!(from_stored_theme(Some("ROSE_GOLD"), Some("CRIMSON")), Some("ROSE_GOLD"));
+        // Retired names
+        assert_eq!(from_stored_theme(Some("ONYX"), None), Some("RUBY"));
+        assert_eq!(from_stored_theme(Some("GLOSSY_BLACK"), None), Some("RUBY"));
+        assert_eq!(from_stored_theme(Some("SLATE"), None), Some("AURORA"));
+        assert_eq!(from_stored_theme(Some("SAPPHIRE"), None), Some("AURORA"));
+        assert_eq!(from_stored_theme(Some("LIGHT_DARK_BLUE"), None), Some("AURORA"));
+        assert_eq!(from_stored_theme(Some("MIDNIGHT_CONSOLE"), None), Some("AURORA"));
+        assert_eq!(from_stored_theme(Some("SILVER"), None), Some("AMETHYST"));
+        assert_eq!(from_stored_theme(Some("LIGHT_GRAY"), None), Some("AMETHYST"));
+        assert_eq!(from_stored_theme(Some("OBSIDIAN_VIOLET"), None), Some("AMETHYST"));
+        assert_eq!(from_stored_theme(Some("SUNSET"), None), Some("AMBER"));
+        assert_eq!(from_stored_theme(Some("EMBER"), None), Some("AMBER"));
+        assert_eq!(from_stored_theme(Some("AMBER_GOLD"), None), Some("AMBER"));
+        assert_eq!(from_stored_theme(Some("ROSEGOLD"), None), Some("ROSE_GOLD"));
+        assert_eq!(from_stored_theme(Some("ONYX"), Some("EMBER_ORANGE")), Some("AMBER"));
+        assert_eq!(from_stored_theme(Some("UNKNOWN"), None), None);
+        assert_eq!(resolve_theme_preset(Some("UNKNOWN"), None), "RUBY");
+
+        // migrateBackgroundKey
+        assert_eq!(migrate_background_key(Some("crystal_onyx")).as_deref(), Some("crystal_ruby"));
+        assert_eq!(migrate_background_key(Some("crystal_slate")).as_deref(), Some("crystal_aurora"));
+        assert_eq!(migrate_background_key(Some("crystal_silver")).as_deref(), Some("crystal_amethyst"));
+        assert_eq!(migrate_background_key(Some("crystal_sapphire")).as_deref(), Some("crystal_aurora"));
+        assert_eq!(migrate_background_key(Some("crystal_emerald")).as_deref(), Some("crystal_emerald"));
+        assert_eq!(migrate_background_key(Some("midnight")).as_deref(), Some("midnight"));
+        assert_eq!(
+            migrate_background_key(Some("https://example.invalid/bg.jpg")).as_deref(),
+            Some("https://example.invalid/bg.jpg")
+        );
+        assert_eq!(migrate_background_key(None), None);
+    }
+
+    #[tokio::test]
+    async fn t3_theme_conversion_causes_no_push_and_real_edit_still_pushes() {
+        let dir = temp_dir("t3_theme_conv");
+        let enc_key = [13u8; 32];
+        let sess = make_test_session(&enc_key);
+        save_session(&dir, &sess).unwrap();
+
+        // Pre-conversion state on disk (v1.15-era SAPPHIRE + crystal_sapphire)
+        let mut old_state = DesktopState::default();
+        old_state.language = "en".to_string();
+        old_state.theme = "SAPPHIRE".to_string();
+        old_state.profiles[0].background_key = Some("crystal_sapphire".to_string());
+
+        let mut meta = SyncMeta::default();
+        meta.device_id = "pcdeviceconv".to_string();
+        meta.sync_user_id = sess.user_id.clone();
+        meta.last_synced_theme = Some("SAPPHIRE".to_string());
+        meta.last_synced_language = Some("en".to_string());
+
+        let old_settings = json!({
+            "formatVersion": 1,
+            "values": { "language": "ENGLISH", "theme": "SAPPHIRE" }
+        });
+        let old_profiles = build_profiles_payload(&old_state, None);
+        // Hash every other section as already synced so only settings/profiles are under test
+        for &(sec, _) in ACTIVE_SECTIONS {
+            match sec {
+                "settings" => {
+                    meta.revisions.insert(sec.to_string(), 2);
+                    meta.raw_sections.insert(sec.to_string(), old_settings.clone());
+                    meta.hashes.insert(sec.to_string(), hash_json(&old_settings));
+                }
+                "profiles" => {
+                    meta.revisions.insert(sec.to_string(), 2);
+                    meta.raw_sections.insert(sec.to_string(), old_profiles.clone());
+                    meta.hashes.insert(sec.to_string(), hash_json(&old_profiles));
+                }
+                "secrets" => {}
+                _ => {
+                    let p = build_section_payload(sec, &old_state, &meta, 1_750_000_000_000).unwrap();
+                    meta.revisions.insert(sec.to_string(), 1);
+                    meta.raw_sections.insert(sec.to_string(), p.clone());
+                    meta.hashes.insert(sec.to_string(), hash_json(&p));
+                }
+            }
+        }
+        save_sync_meta(&dir, &meta).unwrap();
+
+        // Simulate loading & converting
+        let mut converted = old_state.clone();
+        converted.theme = resolve_theme_preset(Some(&old_state.theme), None);
+        converted.profiles[0].background_key =
+            migrate_background_key(old_state.profiles[0].background_key.as_deref());
+        let conv = detect_theme_conversion(
+            Some(&old_state.theme),
+            &old_state.profiles,
+            &converted,
+        )
+        .expect("conversion detected");
+        assert_eq!(conv.converted_state.theme, "AURORA");
+        assert_eq!(
+            conv.converted_state.profiles[0].background_key.as_deref(),
+            Some("crystal_aurora")
+        );
+
+        let rebased = adopt_theme_conversion(&dir, &conv).expect("adopt ok");
+        assert_eq!(rebased, 2, "settings and profiles hashes should rebase");
+
+        // Fake server counting any upload requests
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let uploads = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let uploads_bg = uploads.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    uploads_bg.lock().unwrap().push(req);
+                    let body = r#"[{"revision":3}]"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let lock = AsyncMutex::new(());
+        // 1) Push right after conversion MUST make zero upload requests
+        let res1 = push_pending_sections_locked(
+            &base_url,
+            &Client::new(),
+            &dir,
+            &lock,
+            || converted.clone(),
+            |_| Ok(()),
+        )
+        .await
+        .expect("push ok");
+        assert!(!res1.state_changed);
+        assert_eq!(
+            uploads.lock().unwrap().len(),
+            0,
+            "conversion alone must never trigger an upload"
+        );
+
+        // 2) Real edit AFTER conversion MUST still push
+        let mut edited = converted.clone();
+        edited.theme = "AMETHYST".to_string();
+        let _ = push_pending_sections_locked(
+            &base_url,
+            &Client::new(),
+            &dir,
+            &lock,
+            || edited.clone(),
+            |_| Ok(()),
+        )
+        .await
+        .expect("push after edit ok");
+        assert!(
+            uploads.lock().unwrap().len() >= 1,
+            "real edit after conversion must still upload"
+        );
+
+        // 3) Unsaved edit BEFORE conversion keeps its original hash (never rebased)
+        let mut meta2 = load_sync_meta(&dir);
+        meta2.hashes.insert("settings".to_string(), "deadbeef_unsaved_edit".to_string());
+        save_sync_meta(&dir, &meta2).unwrap();
+        let rebased2 = adopt_theme_conversion(&dir, &conv).expect("adopt ok");
+        assert_eq!(rebased2, 0, "unsaved edit hash must not be rebased");
+        assert_eq!(
+            load_sync_meta(&dir).hashes.get("settings").map(|s| s.as_str()),
+            Some("deadbeef_unsaved_edit")
+        );
 
         srv.abort();
         let _ = fs::remove_dir_all(&dir);

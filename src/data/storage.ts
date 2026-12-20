@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { resolveThemePreset } from "./themes";
+import { migrateBackgroundKey, resolveThemePreset } from "./themes";
 import {
   AccountSyncResult,
   CatalogRow,
@@ -25,11 +25,20 @@ function isTauriRuntime(): boolean {
 }
 
 export function normalizeLoadedState(loaded: Partial<DesktopState>): DesktopState {
+  const accentColor =
+    typeof (loaded as { accentColor?: unknown }).accentColor === "string"
+      ? (loaded as { accentColor?: string }).accentColor
+      : null;
+  const profiles = (loaded.profiles ?? DEFAULT_DESKTOP_STATE.profiles).map((p) => {
+    const migrated = migrateBackgroundKey(p.backgroundKey);
+    return migrated !== p.backgroundKey ? { ...p, backgroundKey: migrated ?? null } : p;
+  });
   return {
     ...DEFAULT_DESKTOP_STATE,
     ...loaded,
-    theme: resolveThemePreset(loaded.theme),
+    theme: resolveThemePreset(loaded.theme, accentColor),
     amoledPureBlack: Boolean(loaded.amoledPureBlack),
+    profiles,
     navigationStyle: loaded.navigationStyle ?? "SIDEBAR_LEFT",
     sidebarAutoHide: Boolean(loaded.sidebarAutoHide),
     addons: loaded.addons ?? [],

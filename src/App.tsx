@@ -452,8 +452,8 @@ export function App() {
     void saveCrashRecovery(tab, selectedMedia?.id ?? null, selectedMedia?.mediaType ?? null);
   }, [loaded, tab, selectedMedia?.id, selectedMedia?.mediaType]);
 
-  // Apply Crystal Theme + AMOLED Pure Black CSS variables (Safe Mode forces ONYX, AMOLED off)
-  const effectiveTheme = safeMode.safeModeActive ? "ONYX" : state.theme;
+  // Apply Crystal Theme + AMOLED Pure Black CSS variables (Safe Mode forces RUBY, AMOLED off)
+  const effectiveTheme = safeMode.safeModeActive ? "RUBY" : state.theme;
   const effectiveAmoled = safeMode.safeModeActive ? false : state.amoledPureBlack;
 
   useEffect(() => {

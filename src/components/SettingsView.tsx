@@ -115,7 +115,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { titleEn: "Stremio Addons & Catalogs", titleAr: "إضافات Stremio والكتالوجات", keywords: "addon stremio manifest catalog إضافة كتالوج", section: "addons", subTab: "addons" },
   { titleEn: "Plugins & Repositories", titleAr: "الإضافات البرمجية والمستودعات", keywords: "plugin repo sandbox javascript مستودع إضافات برمجية", section: "addons", subTab: "plugins" },
   { titleEn: "Personal Media Servers (Jellyfin, Emby, Plex, WebDAV)", titleAr: "خوادم الوسائط الشخصية", keywords: "media server jellyfin emby plex webdav nas lan خادم خوادم", section: "addons", subTab: "servers" },
-  { titleEn: "Crystal Themes", titleAr: "سمات الكريستال", keywords: "theme crystal onyx slate silver sapphire aurora amber سمة لون", section: "appearance" },
+  { titleEn: "Crystal Themes", titleAr: "سمات الكريستال", keywords: "theme crystal ruby amethyst aurora amber sunset emerald rosegold سمة لون ياقوت جمشت شفق غروب زمرد ذهبي وردي", section: "appearance" },
   { titleEn: "AMOLED Pure Black", titleAr: "أسود نقي AMOLED", keywords: "amoled black dark oled أسود نقي", section: "appearance" },
   { titleEn: "Profile Background", titleAr: "خلفية البروفايل", keywords: "background wallpaper crystal خلفية", section: "appearance" },
   { titleEn: "Language & Interface Size", titleAr: "اللغة وحجم الواجهة", keywords: "language arabic english scale zoom لغة عربي حجم", section: "appearance" },

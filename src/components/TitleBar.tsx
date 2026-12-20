@@ -8,7 +8,7 @@ function isTauri(): boolean {
 
 export function QuernBrandMark({
   size = 20,
-  theme = "ONYX",
+  theme = "RUBY",
 }: {
   size?: number;
   theme?: AppThemePreset;
@@ -51,7 +51,7 @@ export function QuernBrandMark({
 
 export function TitleBar({
   brand,
-  theme = "ONYX",
+  theme = "RUBY",
   safeMode = false,
 }: {
   brand: string;

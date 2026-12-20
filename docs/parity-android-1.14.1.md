@@ -1,6 +1,6 @@
-# Quern Windows vs. Quern Android/TV 1.14.1 (`7b6d89b`) — Parity Audit
+# Quern Windows vs. Quern Android/TV 1.16.1 (`2e61963`) — Parity Audit
 
-Reference Android repo commit: `7b6d89b` (v1.14.1, code 25).  
+Reference Android repo commit: **`2e61963` (v1.16.1)** *(updated from earlier 1.14.1 / `7b6d89b` audit)*.  
 Current Windows repo version: `1.12.0` (`com.quern.windows`).  
 Note: **Kids profiles / age-rating filtering** were intentionally removed in Android `1.13.1` and are **not** planned for Windows (existing synced `isKids`/`kidsMaturityLevel`/`trustedKidsCatalogKeys` fields are ignored).
 
@@ -27,7 +27,16 @@ Note: **Kids profiles / age-rating filtering** were intentionally removed in And
 | **Stability, Safe Mode & Diagnostic report** | `data/stability/*`, `ui/components/DiagnosticReportDialog.kt` | **done** | Implemented in `src-tauri/src/stability.rs` (5-crash ring buffer, sanitizer, Safe Mode after 2 early crashes in 60s, 10s Home stability timer, 50-event metrics, crash recovery, Settings > About Diagnostic Report with Copy). | — |
 | **App updates & "What's new"** | `data/update/AppUpdateManager.kt`, `ReleaseNotesParser.kt`, `ui/components/WhatsNewDialog.kt` | **missing** | Check GitHub Releases (12h throttle + manual), STABLE/BETA channel, bilingual "What's new" dialog, non-blocking Home banner, download & launch Windows installer. **Requires owner agreement on Windows repo/asset naming before implementing.** | **Step 16** |
 | **`QUERN1:` sync code & Stremio import** | `data/sync/CloudSyncManager.kt`, `ui/screens/SettingsScreen.kt` | **missing** | Export/import portable `QUERN1:` sync codes (enabled addon URLs + basic settings) and import addons/library/progress from a Stremio account. (Full JSON backup export/import is already implemented.) | **Step 17** |
-| **Avatars, custom nav icons & Translations (EN/AR + extra languages)** | `ui/components/ProfileAvatars.kt`, `ui/theme/Strings.kt`, `res/values-*/strings.xml` | **partial** | Windows has 45 crystal avatars, 6 crystal themes + AMOLED, faceted Q icons, and complete EN + AR (RTL). Missing: the 21 additional avatars added in Android `1.14.0` (`d029292`), custom nav icons (`11cbb6b`), and optional FR/ES/DE/TR/RU/PT UI translations. | **Step 18** |
+| **Avatars, custom nav icons & Translations (EN/AR + extra languages)** | `ui/components/ProfileAvatars.kt`, `ui/theme/Strings.kt`, `res/values-*/strings.xml` | **partial** | Windows has 45 crystal avatars, 6 crystal themes + AMOLED, and complete EN + AR (RTL). Missing: the 21 additional avatars added in Android `1.14.0` (`d029292`), and optional FR/ES/DE/TR/RU/PT UI translations. | **Batch 6** (Step 18) |
+| **Android 1.16 crystal themes (`RUBY`, `AMETHYST`, `AURORA`, `AMBER`/Sunset, `EMERALD`, `ROSE_GOLD`) & safe conversion** | `domain/model/AppSettings.kt` (`AppThemePreset`, `fromStored`, `migrateBackgroundKey`), `data/sync/ThemeConversionSync.kt`, `data/local/SettingsStore.kt`, `data/sync/QuernSyncEngine.kt`, `res/drawable-nodpi/bg_*_land.webp` | **done** | Ported with exact colours, `fromStored(theme, accent)`, `migrateBackgroundKey`, `ThemeConversionSync` hash rebasing (no spurious upload), and `bg_*_land.webp` wallpapers. | **Themes fix** |
+| **Episodes panel inside the player** | `player/PlayerEpisodes.kt`, `player/QuernPlayerScreen.kt` | **missing** | In-player episode picker drawer/overlay to switch episodes or seasons without leaving playback. | **Batch 3** |
+| **Seek preview thumbnails** | `player/SeekPreviewPolicy.kt`, `player/SeekPreviewThumbnailProvider.kt`, `player/SeekPreviewHttpDataSource.kt`, `player/SeekPreviewImageConverter.kt` | **missing** | Scrubbing thumbnail previews on the player seek bar (controlled by `seekPreviewImagesEnabled`). | **Batch 3** |
+| **Instant search** | `ui/screens/SearchScreen.kt`, `ui/SearchSessionCoordinator.kt` | **missing** | Debounced live search-as-you-type results alongside full search submit. | **Batch 4** |
+| **Discover tab (language & Year filters)** | `ui/screens/DiscoverScreen.kt`, `data/DiscoverPolicy.kt`, `data/DiscoverLanguage.kt`, `data/DiscoverYear.kt`, `data/DiscoverHttp.kt`, `data/DiscoverPagingController.kt`, `data/local/DiscoverChoiceStore.kt` | **missing** | Dedicated Discover tab with paging, language filter, Year filter, and remembered choices. | **Batch 4** |
+| **New-episode badges** | `data/OutTodayEpisodes.kt`, `ui/screens/HomeScreen.kt` | **missing** | Highlight shows with episodes airing today / newly released. | **Batch 4** |
+| **Key-change recovery after a password reset** | `data/sync/PasswordRecovery.kt`, `data/sync/QuernSyncEngine.kt` | **missing** | Recover encrypted sync data safely after an account password reset when the derived encryption key changes. | **Batch 5** |
+| **Full backup (`quern-backup` v1 format)** | `data/sync/FullBackup.kt`, `data/sync/BackupPreflight.kt`, `data/companion/CompanionBackup.kt`, `ui/screens/FullBackupCard.kt` | **missing** | Portable encrypted/structured full backup export & import matching Android's `quern-backup` v1 format (with preflight checks). | **Batch 5** |
+| **Theme-coloured navigation & Settings icons (`GemIcons`)** | `ui/components/GemIcons.kt` | **missing** | Faceted gem icons colored dynamically from each theme's `gemHi` / `gemLo` stops for navigation and Settings. | **Batch 6** |
 | **App-wide fullscreen button (PC-only)** | *(PC-only — not in Android)* | **done** | Implemented in Step 3a (`src/components/FullscreenButton.tsx`, `F11`, conditional `Esc`, synced with `VideoPlayerModal`). | **Step 3** |
 | **TV-only features (D-pad rail focus tricks, TV QR sign-in, Phone Companion server, Link a TV, Camera QR scanner, TV frame-rate display mode, Dolby Vision Profile 7 ExoPlayer fallback)** | `data/companion/*`, `ui/components/PhoneLinkTvDialog.kt`, `PhoneQrScannerDialog.kt`, `SafeFocusRequester.kt`, `player/PlaybackFrameRate.kt`, `player/DolbyVisionFallback.kt` | **not applicable on PC** | Keyboard + mouse navigation replaces TV D-pad rail focus tricks; email/password sign-in on PC replaces TV QR sign-in and Phone Companion/Link-a-TV; `mpv` handles Dolby Vision / HDR tone-mapping (`--tone-mapping=bt.2446a`) natively on Windows. (Optional future PC equivalent: Windows system tray / media keys if requested.) | — |
 
@@ -55,12 +64,13 @@ Note: **Kids profiles / age-rating filtering** were intentionally removed in And
    - **Step 17:** `QUERN1:` portable sync code export/import & Stremio account import.
    - **Step 18:** Remaining 21 crystal avatars (`1.14.0`), custom nav icons, and additional UI language packs (FR/ES/DE/TR/RU/PT).
 
-## Batches (owner decision, 2026-12-09)
+## Batches (updated for Android 1.16.1 / `2e61963`)
 
-Steps 4–7 shipped one at a time. The remaining steps run as four batches, each reviewed and committed separately:
+Steps 4–12 shipped earlier. Target is now Android **1.16.1 (`2e61963`)**. Remaining work runs in these batches:
 
-- **Batch 1:** Steps 8 + 9 (media servers, Home & Continue Watching).
-- **Batch 2:** Steps 10 + 11 + 12 (Details).
-- **Batch 3:** Steps 13 + 14 (Player).
-- **Batch 4:** Steps 15 + 17 + 18 (Search, `QUERN1:`/Stremio import, avatars & languages).
-- **Step 16** (updater) stays on its own and waits for the owner's decision on the Windows repo and installer asset names.
+- **Themes fix (this prompt):** Android 1.16 crystal presets (`RUBY`, `AMETHYST`, `AURORA`, `AMBER`/Sunset, `EMERALD`, `ROSE_GOLD`), `fromStored` + `migrateBackgroundKey`, `ThemeConversionSync`, and crystal wallpapers.
+- **Batch 3 (Player):** Steps 13 + 14 + Episodes panel inside the player + seek preview thumbnails.
+- **Batch 4 (Search & Discover):** Step 15 + instant search + Discover tab (language and Year filters) + new-episode badges.
+- **Batch 5 (Account & data):** key-change recovery after a password reset + full backup in Android's `quern-backup` v1 format + Step 17.
+- **Batch 6 (Look):** theme-coloured navigation and Settings icons (`GemIcons`) + remaining avatars + languages (Step 18).
+- **Step 16 (updater)** waits for the owner's decision on the Windows repo and asset names.

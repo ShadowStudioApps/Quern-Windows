@@ -113,7 +113,7 @@ function bakeLightPaintingDataUrl(preset: BackgroundPreset, isTile: boolean): st
 export function ProfileBackgroundLayer({
   profile,
   presetOverride,
-  theme = "ONYX",
+  theme = "RUBY",
   amoledPureBlack = false,
   safeMode = false,
   isTile = false,

@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import {
+  CRYSTAL_THEMES,
+  fromStoredTheme,
+  migrateBackgroundKey,
+  resolveThemePreset,
+} from "../src/data/themes.ts";
+import {
   applyAddonOrder,
   applyPluginFailureTargets,
   replayUpdatersAfter,
@@ -697,3 +703,67 @@ import {
 
 console.log("honestSource & seriesPreferences Part C tests passed (1/1)");
 console.log("batch2 fixes F1-F4 tests passed (1/1)");
+
+// =========================================================================
+// Themes fix (T1 & T2): Android 1.16.1 presets, fromStoredTheme, migrateBackgroundKey
+// =========================================================================
+{
+  assert.deepEqual(
+    CRYSTAL_THEMES.map((t) => t.id),
+    ["RUBY", "AMETHYST", "AURORA", "AMBER", "EMERALD", "ROSE_GOLD"]
+  );
+  assert.equal(CRYSTAL_THEMES.find((t) => t.id === "AMBER")?.nameEn, "Sunset");
+  assert.equal(resolveThemePreset(null), "RUBY");
+  assert.equal(resolveThemePreset("UNKNOWN"), "RUBY");
+
+  // Current presets without explicit accent
+  for (const preset of ["RUBY", "AMETHYST", "AURORA", "AMBER", "EMERALD", "ROSE_GOLD"]) {
+    assert.equal(fromStoredTheme(preset, null), preset);
+    assert.equal(fromStoredTheme(preset.toLowerCase(), "THEME_DEFAULT"), preset);
+  }
+  // AURORA & EMERALD with explicit accent let accent win
+  assert.equal(fromStoredTheme("AURORA", "EMERALD"), "EMERALD");
+  assert.equal(fromStoredTheme("EMERALD", "CRIMSON"), "RUBY");
+  assert.equal(fromStoredTheme("EMERALD", "SLATE_BLUE"), "AURORA");
+  assert.equal(fromStoredTheme("AURORA", "EMBER_ORANGE"), "AMBER");
+  assert.equal(fromStoredTheme("AURORA", "OBSIDIAN_VIOLET"), "AMETHYST");
+  // Other current presets ignore explicit accent
+  assert.equal(fromStoredTheme("RUBY", "OCEAN_BLUE"), "RUBY");
+  assert.equal(fromStoredTheme("AMETHYST", "CRIMSON"), "AMETHYST");
+  assert.equal(fromStoredTheme("AMBER", "EMERALD"), "AMBER");
+  assert.equal(fromStoredTheme("ROSE_GOLD", "CYAN"), "ROSE_GOLD");
+  // Retired theme names (with and without accent)
+  assert.equal(fromStoredTheme("ONYX", null), "RUBY");
+  assert.equal(fromStoredTheme("GLOSSY_BLACK", null), "RUBY");
+  assert.equal(fromStoredTheme("CRIMSON", null), "RUBY");
+  assert.equal(fromStoredTheme("SLATE", null), "AURORA");
+  assert.equal(fromStoredTheme("LIGHT_DARK_BLUE", null), "AURORA");
+  assert.equal(fromStoredTheme("SAPPHIRE", null), "AURORA");
+  assert.equal(fromStoredTheme("OCEAN_BLUE", null), "AURORA");
+  assert.equal(fromStoredTheme("MIDNIGHT_CONSOLE", null), "AURORA");
+  assert.equal(fromStoredTheme("SILVER", null), "AMETHYST");
+  assert.equal(fromStoredTheme("LIGHT_GRAY", null), "AMETHYST");
+  assert.equal(fromStoredTheme("OBSIDIAN_VIOLET", null), "AMETHYST");
+  assert.equal(fromStoredTheme("AMBER_GOLD", null), "AMBER");
+  assert.equal(fromStoredTheme("EMBER", null), "AMBER");
+  assert.equal(fromStoredTheme("SUNSET", null), "AMBER");
+  assert.equal(fromStoredTheme("ROSEGOLD", null), "ROSE_GOLD");
+  assert.equal(fromStoredTheme("ONYX", "AMBER_GOLD"), "AMBER");
+  assert.equal(fromStoredTheme("SAPPHIRE", "EMERALD"), "EMERALD");
+  assert.equal(fromStoredTheme("UNKNOWN", "AURORA_MINT"), "AURORA");
+  assert.equal(fromStoredTheme("UNKNOWN", null), null);
+
+  // migrateBackgroundKey
+  assert.equal(migrateBackgroundKey("crystal_onyx"), "crystal_ruby");
+  assert.equal(migrateBackgroundKey("crystal_slate"), "crystal_aurora");
+  assert.equal(migrateBackgroundKey("crystal_silver"), "crystal_amethyst");
+  assert.equal(migrateBackgroundKey("crystal_sapphire"), "crystal_aurora");
+  assert.equal(migrateBackgroundKey("crystal_ruby"), "crystal_ruby");
+  assert.equal(migrateBackgroundKey("crystal_rosegold"), "crystal_rosegold");
+  assert.equal(migrateBackgroundKey("midnight"), "midnight");
+  assert.equal(migrateBackgroundKey("aurora"), "aurora");
+  assert.equal(migrateBackgroundKey("https://example.invalid/custom.webp"), "https://example.invalid/custom.webp");
+  assert.equal(migrateBackgroundKey(null), null);
+  assert.equal(migrateBackgroundKey(""), "");
+}
+console.log("themes fix T1-T2 tests passed (1/1)");
