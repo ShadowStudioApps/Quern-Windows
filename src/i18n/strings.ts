@@ -353,6 +353,44 @@ export interface QuernStrings {
   discoverEmptyText: string;
   newEpisodeBadge: string;
   newEpisodesTodayTitle: string;
+  // Batch 5: Key-change recovery, Full backup v1, QUERN1 & Stremio import
+  keyMismatchTitle: string;
+  keyMismatchNewerDesc: string;
+  keyMismatchStartFreshDesc: string;
+  startFreshBtn: string;
+  startFreshWarning: string;
+  startFreshConfirmBtn: string;
+  fullBackupTitle: string;
+  fullBackupDesc: string;
+  fullBackupIncludeKeys: string;
+  fullBackupPassword: string;
+  fullBackupPasswordRepeat: string;
+  fullBackupLinkWarning: string;
+  fullBackupExportBtn: string;
+  fullBackupImportBtn: string;
+  fullBackupUnlockBtn: string;
+  fullBackupUnlockedMsg: string;
+  fullBackupMergeBtn: string;
+  fullBackupReplaceBtn: string;
+  fullBackupReplaceWarning: string;
+  fullBackupReplacePlaceholder: string;
+  fullBackupSkippedLabel: string;
+  fullBackupSavedMsg: string;
+  fullBackupHasKeysLegacy: string;
+  fullBackupWithoutKeys: string;
+  fullBackupWrongPassword: string;
+  quern1Title: string;
+  quern1Desc: string;
+  quern1ExportBtn: string;
+  quern1ImportBtn: string;
+  quern1Placeholder: string;
+  quern1CopiedMsg: string;
+  stremioImportTitle: string;
+  stremioImportDesc: string;
+  stremioEmailLabel: string;
+  stremioPasswordLabel: string;
+  stremioAuthKeyLabel: string;
+  stremioImportBtn: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -726,6 +764,43 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     discoverEmptyText: "No titles match these filters yet.",
     newEpisodeBadge: "New",
     newEpisodesTodayTitle: "New episodes",
+    keyMismatchTitle: "Account encryption key changed",
+    keyMismatchNewerDesc: "Some encrypted account data could not be read with your current password. Re-enter the password used on your other devices.",
+    keyMismatchStartFreshDesc: "Older encrypted account data could not be read with your current password. Check other devices first before starting fresh.",
+    startFreshBtn: "Start fresh with this device",
+    startFreshWarning: "First check whether another TV or phone still has your data. The old addons, plugins, keys and watch progress in your account that cannot be read will be replaced with what is on this device, even if it is empty.",
+    startFreshConfirmBtn: "Replace unreadable data",
+    fullBackupTitle: "Full backup (quern-backup v1)",
+    fullBackupDesc: "Export or restore your full Quern setup, compatible with Quern on Android TV and phone.",
+    fullBackupIncludeKeys: "Include keys and passwords (encrypts entire file)",
+    fullBackupPassword: "Backup password",
+    fullBackupPasswordRepeat: "Repeat password",
+    fullBackupLinkWarning: "Addon links can contain your personal service keys. Keep this file private, or add a password.",
+    fullBackupExportBtn: "Export full backup",
+    fullBackupImportBtn: "Open backup file",
+    fullBackupUnlockBtn: "Unlock backup",
+    fullBackupUnlockedMsg: "Backup unlocked. Keys are included.",
+    fullBackupMergeBtn: "Merge (default)",
+    fullBackupReplaceBtn: "Replace data on this device",
+    fullBackupReplaceWarning: "All local data will be cleared first, including keys. Sign-in is kept. Type Replace to confirm.",
+    fullBackupReplacePlaceholder: "Type Replace",
+    fullBackupSkippedLabel: "Skipped sections",
+    fullBackupSavedMsg: "Backup saved.",
+    fullBackupHasKeysLegacy: "Legacy backup. A wrong password skips keys in Merge and cancels Replace.",
+    fullBackupWithoutKeys: "No separate keys section. Addon links may still contain keys.",
+    fullBackupWrongPassword: "Incorrect password or damaged file. Nothing changed.",
+    quern1Title: "Portable Sync Code (QUERN1:)",
+    quern1Desc: "Shares only enabled addon URLs and basic look/language settings. No Debrid keys, servers, profiles or history.",
+    quern1ExportBtn: "Generate QUERN1 code",
+    quern1ImportBtn: "Import QUERN1 code",
+    quern1Placeholder: "Paste QUERN1:... code",
+    quern1CopiedMsg: "QUERN1 code generated and copied.",
+    stremioImportTitle: "Import from Stremio Account",
+    stremioImportDesc: "Import your addons, library, and watch progress using your Stremio email & password or AuthKey. Credentials are not saved.",
+    stremioEmailLabel: "Stremio email",
+    stremioPasswordLabel: "Stremio password",
+    stremioAuthKeyLabel: "Or Stremio AuthKey",
+    stremioImportBtn: "Import from Stremio",
   },
   ar: {
     brand: "QUERN",
@@ -1097,5 +1172,42 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     discoverEmptyText: "لا توجد عناوين مطابقة لهذه الفلاتر حالياً.",
     newEpisodeBadge: "جديد",
     newEpisodesTodayTitle: "حلقات جديدة",
+    keyMismatchTitle: "تغيّر مفتاح تشفير الحساب",
+    keyMismatchNewerDesc: "تعذّرت قراءة بعض البيانات المشفّرة بكلمة المرور الحالية. أعد إدخال كلمة المرور المستخدمة على أجهزتك الأخرى.",
+    keyMismatchStartFreshDesc: "تعذّرت قراءة بيانات مشفّرة قديمة بكلمة المرور الحالية. تحقق من أجهزتك الأخرى أولاً قبل البدء من جديد.",
+    startFreshBtn: "ابدأ من جديد بهذا الجهاز",
+    startFreshWarning: "تحقق أولاً إن كان هناك تلفاز أو هاتف آخر لا يزال يحتفظ ببياناتك. سيتم استبدال الإضافات والملحقات والمفاتيح وسجل المشاهدة القديمة غير المقروءة بما على هذا الجهاز، حتى لو كان فارغاً.",
+    startFreshConfirmBtn: "استبدال البيانات غير المقروءة",
+    fullBackupTitle: "نسخة احتياطية كاملة (quern-backup v1)",
+    fullBackupDesc: "صدّر أو استعد إعدادك الكامل بصيغة متوافقة مع Quern على Android TV والهاتف.",
+    fullBackupIncludeKeys: "تضمين المفاتيح وكلمات المرور (يشفّر الملف بالكامل)",
+    fullBackupPassword: "كلمة مرور النسخة",
+    fullBackupPasswordRepeat: "تأكيد كلمة المرور",
+    fullBackupLinkWarning: "قد تحتوي روابط الإضافات على مفاتيحك الشخصية. احفظ الملف في مكان خاص أو أضف كلمة مرور.",
+    fullBackupExportBtn: "تصدير نسخة كاملة",
+    fullBackupImportBtn: "فتح ملف نسخة احتياطية",
+    fullBackupUnlockBtn: "فك قفل النسخة",
+    fullBackupUnlockedMsg: "تم فك قفل النسخة. المفاتيح مضمّنة.",
+    fullBackupMergeBtn: "دمج (الافتراضي)",
+    fullBackupReplaceBtn: "استبدال البيانات على هذا الجهاز",
+    fullBackupReplaceWarning: "سيتم مسح جميع البيانات المحلية أولاً، بما فيها المفاتيح. يبقى تسجيل الدخول محفوظاً. اكتب Replace للتأكيد.",
+    fullBackupReplacePlaceholder: "اكتب Replace",
+    fullBackupSkippedLabel: "الأقسام المتخطّاة",
+    fullBackupSavedMsg: "تم حفظ النسخة الاحتياطية.",
+    fullBackupHasKeysLegacy: "نسخة قديمة. كلمة المرور الخاطئة تتخطى المفاتيح في الدمج وتلغي الاستبدال.",
+    fullBackupWithoutKeys: "لا يوجد قسم مفاتيح منفصل. قد تحتوي روابط الإضافات على مفاتيح.",
+    fullBackupWrongPassword: "كلمة مرور خاطئة أو ملف تالف. لم يتغيّر شيء.",
+    quern1Title: "رمز المزامنة المحمول (QUERN1:)",
+    quern1Desc: "يشارك روابط الإضافات المفعّلة وبعض إعدادات الشكل واللغة فقط. بدون مفاتيح Debrid أو خوادم أو بروفايلات أو سجل.",
+    quern1ExportBtn: "إنشاء رمز QUERN1",
+    quern1ImportBtn: "استيراد رمز QUERN1",
+    quern1Placeholder: "الصق رمز QUERN1:...",
+    quern1CopiedMsg: "تم إنشاء رمز QUERN1 ونسخه.",
+    stremioImportTitle: "استيراد من حساب Stremio",
+    stremioImportDesc: "استورد الإضافات والمكتبة وتقدّم المشاهدة عبر البريد وكلمة المرور أو AuthKey. لا يتم حفظ بيانات الدخول.",
+    stremioEmailLabel: "بريد Stremio",
+    stremioPasswordLabel: "كلمة مرور Stremio",
+    stremioAuthKeyLabel: "أو Stremio AuthKey",
+    stremioImportBtn: "استيراد من Stremio",
   },
 };

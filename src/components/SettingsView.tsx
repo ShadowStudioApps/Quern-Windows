@@ -38,13 +38,22 @@ import {
   upsertCollectionFolder,
 } from "../data/stateReplay";
 import {
+  accountConfirmStartFresh,
   accountDelete,
   accountReauthenticate,
   accountSignIn,
   accountSignOut,
   accountSyncNow,
+  backupExportV1,
+  backupPreview,
+  BackupPreview,
+  backupRestoreV1,
+  backupUnlockPreview,
   buildDiagnosticReport,
+  exportQuern1Code,
   exportStateBackup,
+  importFromStremio,
+  importQuern1Code,
   importStateBackup,
   installAddonUrl,
   installPluginRepo,
@@ -213,6 +222,29 @@ export function SettingsView({
   const [authMsg, setAuthMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [signOutModal, setSignOutModal] = useState<"closed" | "confirm" | "save_failed">("closed");
   const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0);
+  const [showStartFreshConfirm, setShowStartFreshConfirm] = useState(false);
+
+  // Batch 5 Part B: Full backup v1 state
+  const [fbIncludeKeys, setFbIncludeKeys] = useState(false);
+  const [fbPass, setFbPass] = useState("");
+  const [fbPassRepeat, setFbPassRepeat] = useState("");
+  const [fbBusy, setFbBusy] = useState(false);
+  const [fbMsg, setFbMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fbRawJson, setFbRawJson] = useState<string | null>(null);
+  const [fbPreview, setFbPreview] = useState<BackupPreview | null>(null);
+  const [fbUnlockPass, setFbUnlockPass] = useState("");
+  const [fbReplaceWord, setFbReplaceWord] = useState("");
+  const [fbShowReplace, setFbShowReplace] = useState(false);
+
+  // Batch 5 Part C: QUERN1 & Stremio import state
+  const [q1Code, setQ1Code] = useState("");
+  const [q1Busy, setQ1Busy] = useState(false);
+  const [q1Msg, setQ1Msg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [stEmail, setStEmail] = useState("");
+  const [stPass, setStPass] = useState("");
+  const [stAuthKey, setStAuthKey] = useState("");
+  const [stBusy, setStBusy] = useState(false);
+  const [stMsg, setStMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Addon form
   const [addonUrl, setAddonUrl] = useState("");
@@ -541,6 +573,180 @@ export function SettingsView({
     }
   };
 
+  const handleConfirmStartFresh = async () => {
+    const offer = account.freshStartOffer;
+    if (!offer) return;
+    setAuthBusy(true);
+    setAuthMsg(null);
+    try {
+      const res = await accountConfirmStartFresh(offer.generation, offer.revisions);
+      onAccountSynced(res.account, res.state);
+      setShowStartFreshConfirm(false);
+      const errs = res.sectionErrors ?? [];
+      setAuthMsg({
+        ok: errs.length === 0,
+        text: errs.length ? errs.join(" · ") : "Sync complete.",
+      });
+    } catch (e) {
+      setAuthMsg({ ok: false, text: String(e) });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleFullBackupExport = async () => {
+    setFbMsg(null);
+    if (fbIncludeKeys) {
+      if (!fbPass.trim()) {
+        setFbMsg({ ok: false, text: strings.fullBackupPassword });
+        return;
+      }
+      if (fbPass !== fbPassRepeat) {
+        setFbMsg({ ok: false, text: strings.fullBackupWrongPassword });
+        return;
+      }
+    }
+    setFbBusy(true);
+    try {
+      const res = await backupExportV1(fbIncludeKeys, fbIncludeKeys ? fbPass : undefined);
+      const blob = new Blob([res.json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      setFbPass("");
+      setFbPassRepeat("");
+      setFbMsg({ ok: true, text: strings.fullBackupSavedMsg });
+    } catch (e) {
+      setFbMsg({ ok: false, text: String(e) });
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
+  const handleFullBackupOpenFile = async (file: File) => {
+    setFbMsg(null);
+    setFbUnlockPass("");
+    setFbReplaceWord("");
+    setFbShowReplace(false);
+    setFbBusy(true);
+    try {
+      const text = await file.text();
+      const prev = await backupPreview(text);
+      setFbRawJson(text);
+      setFbPreview(prev);
+    } catch (e) {
+      setFbRawJson(null);
+      setFbPreview(null);
+      setFbMsg({ ok: false, text: String(e) });
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
+  const handleFullBackupUnlock = async () => {
+    if (!fbRawJson) return;
+    setFbBusy(true);
+    setFbMsg(null);
+    try {
+      const prev = await backupUnlockPreview(fbRawJson, fbUnlockPass);
+      setFbPreview(prev);
+      setFbMsg({ ok: true, text: strings.fullBackupUnlockedMsg });
+    } catch (e) {
+      setFbMsg({ ok: false, text: String(e) });
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
+  const handleFullBackupRestore = async (replace: boolean) => {
+    if (!fbRawJson || !fbPreview) return;
+    setFbBusy(true);
+    setFbMsg(null);
+    try {
+      if (fbPreview.isLegacyPcFormat) {
+        const nextState = await importStateBackup(fbRawJson);
+        onUpdateState(() => nextState);
+        onAddonsChanged();
+        setFbPreview(null);
+        setFbRawJson(null);
+        setFbMsg({ ok: true, text: "Legacy backup imported successfully." });
+        return;
+      }
+      const res = await backupRestoreV1({
+        json: fbRawJson,
+        password: fbUnlockPass.trim() ? fbUnlockPass : undefined,
+        replace,
+        confirmation: replace ? fbReplaceWord : "",
+      });
+      onUpdateState(() => res.state);
+      onAddonsChanged();
+      onDebridChanged();
+      onServersChanged();
+      setFbPreview(null);
+      setFbRawJson(null);
+      setFbUnlockPass("");
+      setFbReplaceWord("");
+      setFbShowReplace(false);
+      const skippedNote = res.skipped.length ? ` · ${strings.fullBackupSkippedLabel}: ${res.skipped.join(", ")}` : "";
+      setFbMsg({ ok: true, text: `${res.message}${skippedNote}` });
+    } catch (e) {
+      setFbMsg({ ok: false, text: String(e) });
+    } finally {
+      setFbBusy(false);
+    }
+  };
+
+  const handleExportQuern1 = async () => {
+    setQ1Busy(true);
+    setQ1Msg(null);
+    try {
+      const code = await exportQuern1Code();
+      setQ1Code(code);
+      try { await navigator.clipboard.writeText(code); } catch { /* ignore */ }
+      setQ1Msg({ ok: true, text: strings.quern1CopiedMsg });
+    } catch (e) {
+      setQ1Msg({ ok: false, text: String(e) });
+    } finally {
+      setQ1Busy(false);
+    }
+  };
+
+  const handleImportQuern1 = async () => {
+    if (!q1Code.trim()) return;
+    setQ1Busy(true);
+    setQ1Msg(null);
+    try {
+      const res = await importQuern1Code(q1Code);
+      onUpdateState(() => res.state);
+      onAddonsChanged();
+      setQ1Msg({ ok: true, text: res.message });
+    } catch (e) {
+      setQ1Msg({ ok: false, text: String(e) });
+    } finally {
+      setQ1Busy(false);
+    }
+  };
+
+  const handleImportStremio = async () => {
+    setStBusy(true);
+    setStMsg(null);
+    try {
+      const res = await importFromStremio({ email: stEmail, password: stPass, authKey: stAuthKey });
+      onUpdateState(() => res.state);
+      onAddonsChanged();
+      setStPass("");
+      setStAuthKey("");
+      setStMsg({ ok: true, text: res.message });
+    } catch (e) {
+      setStMsg({ ok: false, text: String(e) });
+    } finally {
+      setStBusy(false);
+    }
+  };
+
   const handleExportBackup = async () => {
     try {
       const json = await exportStateBackup();
@@ -849,6 +1055,92 @@ export function SettingsView({
                         >
                           <strong>{strings.signedInAs}:</strong> {account.email}
                         </div>
+                        {account.keyMismatch && (
+                          <div
+                            style={{
+                              padding: "14px 16px",
+                              borderRadius: 12,
+                              background: "rgba(250,204,21,0.12)",
+                              border: "1px solid rgba(250,204,21,0.35)",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 10,
+                            }}
+                          >
+                            <div style={{ fontWeight: 700, fontSize: 14, color: "#fde68a" }}>
+                              {strings.keyMismatchTitle}
+                            </div>
+                            <div style={{ fontSize: 12.5, color: "#fef3c7", opacity: 0.9 }}>
+                              {account.freshStartOffer
+                                ? strings.keyMismatchStartFreshDesc
+                                : strings.keyMismatchNewerDesc}
+                            </div>
+                            <input
+                              className="q-input"
+                              type="password"
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              placeholder={strings.passwordLabel}
+                              autoComplete="current-password"
+                              dir="ltr"
+                            />
+                            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                              <button
+                                className="q-btn primary"
+                                disabled={authBusy || password.length < 8}
+                                onClick={() => void handleReauthenticate()}
+                              >
+                                <span>{strings.signInAgainBtn}</span>
+                              </button>
+                              {account.freshStartOffer && (
+                                <button
+                                  className="q-btn danger"
+                                  disabled={authBusy}
+                                  onClick={() => setShowStartFreshConfirm(true)}
+                                >
+                                  <span>{strings.startFreshBtn}</span>
+                                </button>
+                              )}
+                            </div>
+                            {showStartFreshConfirm && account.freshStartOffer && (
+                              <div
+                                style={{
+                                  padding: 12,
+                                  borderRadius: 10,
+                                  background: "rgba(239,68,68,0.12)",
+                                  border: "1px solid rgba(239,68,68,0.4)",
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 8,
+                                }}
+                              >
+                                <div style={{ fontSize: 12.5, lineHeight: 1.55, color: "#fecaca" }}>
+                                  {strings.startFreshWarning}
+                                </div>
+                                <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                                  {Object.keys(account.freshStartOffer.revisions).join(", ")}
+                                </div>
+                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                                  <button
+                                    className="q-btn"
+                                    autoFocus
+                                    disabled={authBusy}
+                                    onClick={() => setShowStartFreshConfirm(false)}
+                                  >
+                                    {strings.cancelBtn}
+                                  </button>
+                                  <button
+                                    className="q-btn danger"
+                                    disabled={authBusy}
+                                    onClick={() => void handleConfirmStartFresh()}
+                                  >
+                                    {strings.startFreshConfirmBtn}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                           <button className="q-btn primary" disabled={authBusy} onClick={() => void handleSyncNow()}>
                             <RefreshCw size={15} />
@@ -900,6 +1192,185 @@ export function SettingsView({
                 )}
               </section>
 
+              {/* Batch 5 Part B: Full backup v1 (Android-compatible) */}
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <h3 className="q-serif-title" style={{ fontSize: 17, margin: 0 }}>{strings.fullBackupTitle}</h3>
+                <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.6, color: "var(--q-text-muted)" }}>
+                  {strings.fullBackupDesc}
+                </p>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={fbIncludeKeys}
+                    onChange={(e) => setFbIncludeKeys(e.target.checked)}
+                  />
+                  <span>{strings.fullBackupIncludeKeys}</span>
+                </label>
+                {fbIncludeKeys ? (
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", maxWidth: 520 }}>
+                    <input
+                      className="q-input"
+                      type="password"
+                      value={fbPass}
+                      onChange={(e) => setFbPass(e.target.value)}
+                      placeholder={strings.fullBackupPassword}
+                      autoComplete="new-password"
+                    />
+                    <input
+                      className="q-input"
+                      type="password"
+                      value={fbPassRepeat}
+                      onChange={(e) => setFbPassRepeat(e.target.value)}
+                      placeholder={strings.fullBackupPasswordRepeat}
+                      autoComplete="new-password"
+                    />
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: "#fde68a" }}>{strings.fullBackupLinkWarning}</div>
+                )}
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                  <button className="q-btn primary" disabled={fbBusy} onClick={() => void handleFullBackupExport()}>
+                    <Download size={15} />
+                    <span>{strings.fullBackupExportBtn}</span>
+                  </button>
+                  <label className="q-btn" style={{ cursor: "pointer" }}>
+                    <Upload size={15} />
+                    <span>{strings.fullBackupImportBtn}</span>
+                    <input
+                      type="file"
+                      accept=".json"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleFullBackupOpenFile(f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {fbPreview && (
+                  <div style={{ padding: 12, borderRadius: 12, background: "rgba(255,255,255,0.04)", border: "1px solid var(--q-border)", display: "flex", flexDirection: "column", gap: 10 }}>
+                    {fbPreview.needsPassword ? (
+                      <>
+                        <div style={{ fontSize: 13 }}>{strings.fullBackupPassword}</div>
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <input
+                            className="q-input"
+                            type="password"
+                            value={fbUnlockPass}
+                            onChange={(e) => setFbUnlockPass(e.target.value)}
+                            placeholder={strings.fullBackupPassword}
+                            autoComplete="current-password"
+                          />
+                          <button className="q-btn primary" disabled={fbBusy || !fbUnlockPass} onClick={() => void handleFullBackupUnlock()}>
+                            {strings.fullBackupUnlockBtn}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          Profiles {fbPreview.profiles} · Addons {fbPreview.addons} · Favorites {fbPreview.favorites} · Progress {fbPreview.progress} · Servers {fbPreview.servers} · Collections {fbPreview.collections}
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                          {fbPreview.legacySecrets
+                            ? strings.fullBackupHasKeysLegacy
+                            : fbPreview.hasSecrets
+                              ? strings.fullBackupUnlockedMsg
+                              : strings.fullBackupWithoutKeys}
+                        </div>
+                        {fbPreview.skipped.length > 0 && (
+                          <div style={{ fontSize: 12, color: "#fde68a" }}>
+                            {strings.fullBackupSkippedLabel}: {fbPreview.skipped.join(", ")}
+                          </div>
+                        )}
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <button className="q-btn primary" disabled={fbBusy} onClick={() => void handleFullBackupRestore(false)}>
+                            {strings.fullBackupMergeBtn}
+                          </button>
+                          {!fbPreview.isLegacyPcFormat && (
+                            <button className="q-btn danger" disabled={fbBusy} onClick={() => setFbShowReplace((v) => !v)}>
+                              {strings.fullBackupReplaceBtn}
+                            </button>
+                          )}
+                          <button className="q-btn" disabled={fbBusy} onClick={() => { setFbPreview(null); setFbRawJson(null); setFbShowReplace(false); }}>
+                            {strings.cancelBtn}
+                          </button>
+                        </div>
+                        {fbShowReplace && !fbPreview.isLegacyPcFormat && (
+                          <div style={{ padding: 10, borderRadius: 10, background: "rgba(239,68,68,0.12)", border: "1px solid rgba(239,68,68,0.4)", display: "flex", flexDirection: "column", gap: 8 }}>
+                            <div style={{ fontSize: 12, color: "#fecaca" }}>{strings.fullBackupReplaceWarning}</div>
+                            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                              <input
+                                className="q-input"
+                                type="text"
+                                value={fbReplaceWord}
+                                onChange={(e) => setFbReplaceWord(e.target.value)}
+                                placeholder={strings.fullBackupReplacePlaceholder}
+                                dir="ltr"
+                              />
+                              <button
+                                className="q-btn danger"
+                                disabled={fbBusy || fbReplaceWord !== "Replace"}
+                                onClick={() => void handleFullBackupRestore(true)}
+                              >
+                                {strings.fullBackupReplaceBtn}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {fbMsg && (
+                  <div style={{ fontSize: 12.5, color: fbMsg.ok ? "#86efac" : "#fca5a5" }}>{fbMsg.text}</div>
+                )}
+              </section>
+
+              {/* Batch 5 Part C: QUERN1 portable code */}
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <h3 className="q-serif-title" style={{ fontSize: 17, margin: 0 }}>{strings.quern1Title}</h3>
+                <p style={{ margin: 0, fontSize: 12.5, color: "var(--q-text-muted)" }}>{strings.quern1Desc}</p>
+                <input
+                  className="q-input"
+                  type="text"
+                  value={q1Code}
+                  onChange={(e) => setQ1Code(e.target.value)}
+                  placeholder={strings.quern1Placeholder}
+                  dir="ltr"
+                />
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                  <button className="q-btn" disabled={q1Busy} onClick={() => void handleExportQuern1()}>{strings.quern1ExportBtn}</button>
+                  <button className="q-btn primary" disabled={q1Busy || !q1Code.trim()} onClick={() => void handleImportQuern1()}>{strings.quern1ImportBtn}</button>
+                </div>
+                {q1Msg && <div style={{ fontSize: 12.5, color: q1Msg.ok ? "#86efac" : "#fca5a5" }}>{q1Msg.text}</div>}
+              </section>
+
+              {/* Batch 5 Part C: Stremio account import */}
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <h3 className="q-serif-title" style={{ fontSize: 17, margin: 0 }}>{strings.stremioImportTitle}</h3>
+                <p style={{ margin: 0, fontSize: 12.5, color: "var(--q-text-muted)" }}>{strings.stremioImportDesc}</p>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 460 }}>
+                  <input className="q-input" type="email" value={stEmail} onChange={(e) => setStEmail(e.target.value)} placeholder={strings.stremioEmailLabel} dir="ltr" />
+                  <input className="q-input" type="password" value={stPass} onChange={(e) => setStPass(e.target.value)} placeholder={strings.stremioPasswordLabel} dir="ltr" />
+                  <input className="q-input" type="password" value={stAuthKey} onChange={(e) => setStAuthKey(e.target.value)} placeholder={strings.stremioAuthKeyLabel} dir="ltr" />
+                  <div>
+                    <button
+                      className="q-btn primary"
+                      disabled={stBusy || (!stAuthKey.trim() && (!stEmail.trim() || !stPass))}
+                      onClick={() => void handleImportStremio()}
+                    >
+                      {strings.stremioImportBtn}
+                    </button>
+                  </div>
+                </div>
+                {stMsg && <div style={{ fontSize: 12.5, color: stMsg.ok ? "#86efac" : "#fca5a5" }}>{stMsg.text}</div>}
+              </section>
+
+              {/* Legacy PC backup (read-only compatibility) */}
               <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
                   <button className="q-btn" onClick={() => void handleExportBackup()}>

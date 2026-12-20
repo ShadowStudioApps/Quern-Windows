@@ -1,5 +1,7 @@
 mod account;
 mod addons;
+mod backup;
+mod cloud_import;
 mod crypto;
 mod debrid;
 mod introdb;
@@ -15,16 +17,16 @@ mod trakt;
 
 use account::{
     load_session, reauthenticate_same_account, sign_in_email_password, PublicAccountState,
-    SUPABASE_URL,
+    PublicFreshStartOffer, SUPABASE_URL,
 };
 use sync::{
     clear_tombstones_for_live_items, delete_account_remote, is_secrets_sync_ready,
-    mark_debrid_service_dirty, mark_profile_pin_dirty, mark_server_dirty,
+    load_sync_meta, mark_debrid_service_dirty, mark_profile_pin_dirty, mark_server_dirty,
     push_pending_sections_locked,
     record_favorite_deletion as sync_record_favorite_deletion,
     record_plugin_repo_deletion as sync_record_plugin_repo_deletion,
     record_progress_deletions as sync_record_progress_deletions, sign_out_with_flush,
-    sync_all_two_way_locked,
+    sync_all_two_way_locked, sync_all_two_way_with_confirmation_locked,
 };
 use addons::{
     fetch_and_parse_subtitle, fetch_home_rows, fetch_manifest_with_client, fetch_meta_detail,
@@ -764,19 +766,31 @@ fn get_runtime_info(app: AppHandle) -> DesktopRuntimeInfo {
     }
 }
 
+fn build_public_account_state(
+    dir: &PathBuf,
+    session: &account::StoredAccountSession,
+    state: &DesktopState,
+) -> PublicAccountState {
+    let meta = load_sync_meta(dir);
+    PublicAccountState {
+        is_signed_in: true,
+        email: session.email.clone(),
+        user_id: session.user_id.clone(),
+        last_sync_at: state.last_sync_at,
+        synced_addons_count: state.addons.len(),
+        synced_profiles_count: state.profiles.len(),
+        needs_reauth: session.needs_reauth,
+        key_mismatch: meta.key_mismatch,
+        fresh_start_offer: meta.fresh_start_offer,
+    }
+}
+
 #[tauri::command]
 fn get_account_state() -> PublicAccountState {
+    let dir = state_dir();
     let state = read_state_from_disk();
-    if let Some(session) = load_session(&state_dir()) {
-        PublicAccountState {
-            is_signed_in: true,
-            email: session.email,
-            user_id: session.user_id,
-            last_sync_at: state.last_sync_at,
-            synced_addons_count: state.addons.len(),
-            synced_profiles_count: state.profiles.len(),
-            needs_reauth: session.needs_reauth,
-        }
+    if let Some(session) = load_session(&dir) {
+        build_public_account_state(&dir, &session, &state)
     } else {
         PublicAccountState::default()
     }
@@ -800,15 +814,7 @@ async fn account_sign_in(email: String, password: String) -> Result<AccountSyncR
     .await?;
 
     Ok(AccountSyncResult {
-        account: PublicAccountState {
-            is_signed_in: true,
-            email: outcome.session.email,
-            user_id: outcome.session.user_id,
-            last_sync_at: outcome.state.last_sync_at,
-            synced_addons_count: outcome.state.addons.len(),
-            synced_profiles_count: outcome.state.profiles.len(),
-            needs_reauth: outcome.session.needs_reauth,
-        },
+        account: build_public_account_state(&dir, &outcome.session, &outcome.state),
         state: outcome.state,
         state_changed: outcome.state_changed,
         section_errors: outcome.section_errors,
@@ -833,15 +839,37 @@ async fn account_reauthenticate(password: String) -> Result<AccountSyncResult, S
     .await?;
 
     Ok(AccountSyncResult {
-        account: PublicAccountState {
-            is_signed_in: true,
-            email: outcome.session.email,
-            user_id: outcome.session.user_id,
-            last_sync_at: outcome.state.last_sync_at,
-            synced_addons_count: outcome.state.addons.len(),
-            synced_profiles_count: outcome.state.profiles.len(),
-            needs_reauth: outcome.session.needs_reauth,
-        },
+        account: build_public_account_state(&dir, &outcome.session, &outcome.state),
+        state: outcome.state,
+        state_changed: outcome.state_changed,
+        section_errors: outcome.section_errors,
+    })
+}
+
+#[tauri::command]
+async fn account_confirm_start_fresh(
+    generation: u64,
+    revisions: std::collections::BTreeMap<String, i64>,
+) -> Result<AccountSyncResult, String> {
+    let dir = state_dir();
+    let client = http_client();
+    let outcome = sync_all_two_way_with_confirmation_locked(
+        SUPABASE_URL,
+        &client,
+        &dir,
+        env!("CARGO_PKG_VERSION"),
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+        Some(PublicFreshStartOffer {
+            generation,
+            revisions,
+        }),
+    )
+    .await?;
+
+    Ok(AccountSyncResult {
+        account: build_public_account_state(&dir, &outcome.session, &outcome.state),
         state: outcome.state,
         state_changed: outcome.state_changed,
         section_errors: outcome.section_errors,
@@ -864,15 +892,7 @@ async fn account_sync_now() -> Result<AccountSyncResult, String> {
     .await?;
 
     Ok(AccountSyncResult {
-        account: PublicAccountState {
-            is_signed_in: true,
-            email: outcome.session.email,
-            user_id: outcome.session.user_id,
-            last_sync_at: outcome.state.last_sync_at,
-            synced_addons_count: outcome.state.addons.len(),
-            synced_profiles_count: outcome.state.profiles.len(),
-            needs_reauth: outcome.session.needs_reauth,
-        },
+        account: build_public_account_state(&dir, &outcome.session, &outcome.state),
         state: outcome.state,
         state_changed: outcome.state_changed,
         section_errors: outcome.section_errors,
@@ -894,15 +914,7 @@ async fn account_push_pending() -> Result<AccountSyncResult, String> {
     .await?;
 
     Ok(AccountSyncResult {
-        account: PublicAccountState {
-            is_signed_in: true,
-            email: outcome.session.email,
-            user_id: outcome.session.user_id,
-            last_sync_at: outcome.state.last_sync_at,
-            synced_addons_count: outcome.state.addons.len(),
-            synced_profiles_count: outcome.state.profiles.len(),
-            needs_reauth: outcome.session.needs_reauth,
-        },
+        account: build_public_account_state(&dir, &outcome.session, &outcome.state),
         state: outcome.state,
         state_changed: outcome.state_changed,
         section_errors: outcome.section_errors,
@@ -1837,6 +1849,14 @@ fn export_state_backup() -> Result<String, String> {
 #[tauri::command]
 async fn import_state_backup(json: String) -> Result<DesktopState, String> {
     let raw_val = serde_json::from_str::<serde_json::Value>(&json).ok();
+    if raw_val
+        .as_ref()
+        .and_then(|v| v.get("format"))
+        .and_then(|f| f.as_str())
+        == Some("quern-backup")
+    {
+        return Err("Open Full backup to review this file before importing.".to_string());
+    }
     let mut parsed: DesktopState =
         serde_json::from_str(&json).map_err(|e| format!("Invalid backup JSON: {e}"))?;
     if parsed.profiles.is_empty() {
@@ -1858,6 +1878,98 @@ async fn import_state_backup(json: String) -> Result<DesktopState, String> {
     }
     write_state_to_disk(&parsed)?;
     Ok(parsed)
+}
+
+// --- Full backup v1 (Android-compatible) ---
+
+#[tauri::command]
+fn backup_export_v1(
+    include_secrets: bool,
+    password: Option<String>,
+) -> Result<backup::BackupExportResult, String> {
+    let dir = state_dir();
+    let state = read_state_from_disk();
+    backup::export_quern_backup_v1(
+        &dir,
+        &state,
+        env!("CARGO_PKG_VERSION"),
+        include_secrets,
+        password.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn backup_preview(json: String) -> Result<backup::BackupPreview, String> {
+    backup::preview_backup(&json)
+}
+
+#[tauri::command]
+fn backup_unlock_preview(json: String, password: String) -> Result<backup::BackupPreview, String> {
+    let plan = backup::unlock_quern_backup_v1(&json, &password)?;
+    Ok(plan.to_preview(0))
+}
+
+#[tauri::command]
+async fn backup_restore_v1(
+    json: String,
+    password: Option<String>,
+    replace: bool,
+    confirmation: String,
+) -> Result<backup::BackupRestoreResult, String> {
+    let dir = state_dir();
+    let client = http_client();
+    backup::restore_quern_backup_v1(
+        &client,
+        &dir,
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+        &json,
+        password.as_deref(),
+        replace,
+        &confirmation,
+    )
+    .await
+}
+
+// --- Portable QUERN1: code & Stremio account import (Step 17) ---
+
+#[tauri::command]
+fn export_quern1_code() -> Result<String, String> {
+    let state = read_state_from_disk();
+    cloud_import::export_quern1_code(&state)
+}
+
+#[tauri::command]
+async fn import_quern1_code(code: String) -> Result<cloud_import::CloudImportResult, String> {
+    let client = http_client();
+    cloud_import::import_quern1_code(
+        &client,
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+        &code,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn import_from_stremio(
+    email: String,
+    password: String,
+    auth_key: String,
+) -> Result<cloud_import::CloudImportResult, String> {
+    let client = http_client();
+    cloud_import::import_from_stremio(
+        &client,
+        state_lock(),
+        read_state_from_disk,
+        write_state_to_disk,
+        &email,
+        &password,
+        &auth_key,
+    )
+    .await
 }
 
 // --- TMDB (Rust-only key + DPAPI user key + Details enrichment) ---
@@ -2292,6 +2404,7 @@ pub fn run() {
             get_account_state,
             account_sign_in,
             account_reauthenticate,
+            account_confirm_start_fresh,
             account_sync_now,
             account_push_pending,
             account_sign_out,
@@ -2346,6 +2459,13 @@ pub fn run() {
             build_diagnostic_report,
             export_state_backup,
             import_state_backup,
+            backup_export_v1,
+            backup_preview,
+            backup_unlock_preview,
+            backup_restore_v1,
+            export_quern1_code,
+            import_quern1_code,
+            import_from_stremio,
             tmdb_get_status,
             tmdb_save_user_config,
             tmdb_test_connection,

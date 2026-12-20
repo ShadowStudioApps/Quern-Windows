@@ -329,6 +329,11 @@ export interface DesktopState {
   homePrefs: HomePreferences;
 }
 
+export interface FreshStartOffer {
+  generation: number;
+  revisions: Record<string, number>;
+}
+
 export interface PublicAccountState {
   isSignedIn: boolean;
   email: string;
@@ -337,6 +342,8 @@ export interface PublicAccountState {
   syncedAddonsCount: number;
   syncedProfilesCount: number;
   needsReauth?: boolean;
+  keyMismatch?: boolean;
+  freshStartOffer?: FreshStartOffer | null;
 }
 
 export interface AccountSyncResult {

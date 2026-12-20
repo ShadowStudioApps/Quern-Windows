@@ -186,6 +186,22 @@ export async function accountReauthenticate(password: string): Promise<AccountSy
   };
 }
 
+export async function accountConfirmStartFresh(
+  generation: number,
+  revisions: Record<string, number>
+): Promise<AccountSyncResult> {
+  const res = await invoke<AccountSyncResult>("account_confirm_start_fresh", {
+    generation,
+    revisions,
+  });
+  return {
+    account: res.account,
+    state: normalizeLoadedState(res.state),
+    stateChanged: Boolean(res.stateChanged),
+    sectionErrors: res.sectionErrors ?? [],
+  };
+}
+
 export async function accountSyncNow(): Promise<AccountSyncResult> {
   const res = await invoke<AccountSyncResult>("account_sync_now");
   return {
@@ -1071,6 +1087,113 @@ export async function searchSingleServer(serverId: string, query: string): Promi
 export async function searchTmdbTitles(query: string): Promise<MediaItem[]> {
   if (!isTauriRuntime()) return [];
   return invoke<MediaItem[]>("search_tmdb_titles", { query });
+}
+
+// --- Batch 5: Full backup v1 (Android-compatible) & Step 17 (QUERN1: / Stremio import) ---
+
+export interface BackupExportResult {
+  filename: string;
+  json: string;
+  encrypted: boolean;
+  byteSize: number;
+}
+
+export interface BackupPreview {
+  needsPassword: boolean;
+  legacySecrets: boolean;
+  isLegacyPcFormat: boolean;
+  deviceClass: string;
+  appVersion: string;
+  profiles: number;
+  addons: number;
+  favorites: number;
+  progress: number;
+  servers: number;
+  collections: number;
+  plugins: number;
+  hasSecrets: boolean;
+  skipped: string[];
+  lockedSecondsRemaining: number;
+}
+
+export interface BackupRestoreResult {
+  state: DesktopState;
+  mode: string;
+  skipped: string[];
+  appliedSections: string[];
+  secretsApplied: boolean;
+  failedPart: string | null;
+  message: string;
+}
+
+export interface CloudImportResult {
+  state: DesktopState;
+  addonsImported: number;
+  libraryImported: number;
+  progressImported: number;
+  message: string;
+}
+
+export async function backupExportV1(
+  includeSecrets: boolean,
+  password?: string
+): Promise<BackupExportResult> {
+  if (!isTauriRuntime()) throw new Error("Full backup requires the desktop app.");
+  return invoke<BackupExportResult>("backup_export_v1", {
+    includeSecrets,
+    password: password && password.trim() ? password : null,
+  });
+}
+
+export async function backupPreview(json: string): Promise<BackupPreview> {
+  if (!isTauriRuntime()) throw new Error("Full backup requires the desktop app.");
+  return invoke<BackupPreview>("backup_preview", { json });
+}
+
+export async function backupUnlockPreview(json: string, password: string): Promise<BackupPreview> {
+  if (!isTauriRuntime()) throw new Error("Full backup requires the desktop app.");
+  return invoke<BackupPreview>("backup_unlock_preview", { json, password });
+}
+
+export async function backupRestoreV1(params: {
+  json: string;
+  password?: string;
+  replace: boolean;
+  confirmation: string;
+}): Promise<BackupRestoreResult> {
+  if (!isTauriRuntime()) throw new Error("Full backup requires the desktop app.");
+  const res = await invoke<BackupRestoreResult>("backup_restore_v1", {
+    json: params.json,
+    password: params.password && params.password.trim() ? params.password : null,
+    replace: params.replace,
+    confirmation: params.confirmation,
+  });
+  return { ...res, state: normalizeLoadedState(res.state) };
+}
+
+export async function exportQuern1Code(): Promise<string> {
+  if (!isTauriRuntime()) throw new Error("Sync code requires the desktop app.");
+  return invoke<string>("export_quern1_code");
+}
+
+export async function importQuern1Code(code: string): Promise<CloudImportResult> {
+  if (!isTauriRuntime()) throw new Error("Sync code requires the desktop app.");
+  const res = await invoke<CloudImportResult>("import_quern1_code", { code });
+  return { ...res, state: normalizeLoadedState(res.state) };
+}
+
+export async function importFromStremio(params: {
+  email: string;
+  password: string;
+  authKey: string;
+}): Promise<CloudImportResult> {
+  if (!isTauriRuntime()) throw new Error("Stremio import requires the desktop app.");
+  const res = await invoke<CloudImportResult>("import_from_stremio", {
+    email: params.email,
+    password: params.password,
+    authKey: params.authKey,
+  });
+  return { ...res, state: normalizeLoadedState(res.state) };
 }
 
 export async function fetchIntroDbSegments(params: {

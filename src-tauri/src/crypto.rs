@@ -1,4 +1,4 @@
-use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -40,6 +40,49 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&result);
     out
+}
+
+pub fn pbkdf2_sha256_bytes(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(password, salt, iterations, &mut out);
+    out
+}
+
+/// Exact port of Android `PasswordRecovery.fingerprint(key)`.
+/// Local-only HMAC-SHA256 fingerprint — never sent on the wire or logged.
+pub fn key_fingerprint(enc_key: &[u8; 32]) -> String {
+    let mac = hmac_sha256(enc_key, b"quern-local-sync-fingerprint-v1");
+    URL_SAFE_NO_PAD.encode(mac)
+}
+
+pub fn aes_gcm_encrypt_with_aad(
+    key: &[u8; 32],
+    iv: &[u8; 12],
+    aad: &[u8],
+    plain: &[u8],
+) -> Result<Vec<u8>, String> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
+    cipher
+        .encrypt(Nonce::from_slice(iv), Payload { msg: plain, aad })
+        .map_err(|e| format!("Encrypt failed: {e}"))
+}
+
+pub fn aes_gcm_decrypt_with_aad(
+    key: &[u8; 32],
+    iv: &[u8; 12],
+    aad: &[u8],
+    ciphertext: &[u8],
+) -> Option<Vec<u8>> {
+    let cipher = Aes256Gcm::new_from_slice(key).ok()?;
+    cipher
+        .decrypt(
+            Nonce::from_slice(iv),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
+        .ok()
 }
 
 pub fn b64url_encode(bytes: &[u8]) -> String {

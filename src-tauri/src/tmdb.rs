@@ -215,6 +215,25 @@ pub fn clear_synced_tmdb_config(config_dir: &PathBuf) {
     let _ = fs::remove_file(synced_key_path(config_dir));
 }
 
+/// Returns ONLY the user-configured (or account-synced) TMDB key and language, never the built-in key.
+pub fn load_user_tmdb_config(config_dir: &PathBuf) -> Option<(String, String)> {
+    let cfg = load_dpapi_config(&user_key_path(config_dir))
+        .or_else(|| load_dpapi_config(&synced_key_path(config_dir)))?;
+    if cfg.api_key.trim().is_empty() {
+        None
+    } else {
+        Some((cfg.api_key, cfg.language))
+    }
+}
+
+pub fn clear_user_tmdb_config(config_dir: &PathBuf) {
+    let _ = fs::remove_file(user_key_path(config_dir));
+    if let Ok(mut c) = caches().lock() {
+        c.logo_cache.clear();
+        c.cast_cache.clear();
+    }
+}
+
 pub fn get_public_status(config_dir: &PathBuf) -> TmdbPublicStatus {
     let user = load_dpapi_config(&user_key_path(config_dir)).filter(|c| !c.api_key.trim().is_empty());
     let synced =

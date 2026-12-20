@@ -1,9 +1,9 @@
 use crate::account::{
-    clear_session, load_session, refresh_access_token_at, StoredAccountSession, PUBLISHABLE_KEY,
-    SUPABASE_URL,
+    clear_session, load_session, parse_server_time_ms, refresh_access_token_at,
+    PublicFreshStartOffer, StoredAccountSession, PUBLISHABLE_KEY, SUPABASE_URL,
 };
 use crate::addons::{fetch_manifest_with_client, InstalledAddon};
-use crate::crypto::{b64url_decode, decrypt_v1, encrypt_v1};
+use crate::crypto::{b64url_decode, decrypt_v1, encrypt_v1, key_fingerprint};
 use crate::debrid::{self, DebridServiceType};
 use crate::pin;
 use crate::plugins::{fetch_and_validate_repo_manifest, PluginItem, PluginRepository};
@@ -16,7 +16,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -306,6 +306,272 @@ pub struct SyncMeta {
     /// Step 8: Per-server dirty media server changes (`serverId -> changedAtMs`).
     #[serde(default)]
     pub dirty_server_ids: HashMap<String, u64>,
+    /// Batch 5 Part A: Local-only HMAC-SHA256 fingerprint of the last verified `enc_key`.
+    /// Preserved across session expiry; cleared on sign-out, account deletion, or user switch.
+    #[serde(default)]
+    pub key_fingerprint: String,
+    /// Batch 5 Part A: True when one or more encrypted server rows could not be decrypted.
+    /// Blocks all encrypted pushes until `reconcile_private_rows` completes.
+    #[serde(default)]
+    pub key_mismatch: bool,
+    /// Batch 5 Part A: True during an explicit full-restore / upgrade re-verification pass.
+    #[serde(default)]
+    pub restore_pending: bool,
+    /// Batch 5 Part A: Active manual "Start fresh with this device" confirmation offer.
+    #[serde(default)]
+    pub fresh_start_offer: Option<PublicFreshStartOffer>,
+}
+
+pub fn is_encrypted_section(sec: &str) -> bool {
+    ACTIVE_SECTIONS
+        .iter()
+        .any(|&(k, enc)| k == sec && enc)
+}
+
+/// Exact port of Android `PasswordRecovery.needsVerification`.
+pub fn password_recovery_needs_verification(
+    enc_key: &[u8; 32],
+    previous_fp: &str,
+    restoring: bool,
+    key_mismatch: bool,
+) -> bool {
+    restoring || key_mismatch || key_fingerprint(enc_key) != previous_fp
+}
+
+/// Exact port of Android `PasswordRecovery.needsPull`.
+pub fn password_recovery_needs_pull(
+    remote_rev: i64,
+    local_rev: i64,
+    encrypted: bool,
+    verify: bool,
+) -> bool {
+    remote_rev > local_rev || (encrypted && verify)
+}
+
+/// Exact port of Android `PasswordRecovery.hasData`.
+/// A device missing the server revision must have actual local data to recover automatically.
+pub fn section_has_local_data(section: &str, data: &Value) -> bool {
+    fn present(value: Option<&Value>) -> bool {
+        match value {
+            None | Some(Value::Null) => false,
+            Some(Value::String(s)) => !s.trim().is_empty(),
+            Some(Value::Bool(_)) | Some(Value::Number(_)) => true,
+            Some(Value::Object(map)) => map.values().any(|v| present(Some(v))),
+            Some(Value::Array(arr)) => !arr.is_empty(),
+        }
+    }
+    fn has_live(data: &Value, name: &str) -> bool {
+        data.get(name)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .any(|item| item.get("deleted").and_then(|d| d.as_bool()) != Some(true))
+            })
+            .unwrap_or(false)
+    }
+    match section {
+        "addons" => has_live(data, "addons"),
+        "plugins" => has_live(data, "repositories"),
+        "progress" => has_live(data, "items"),
+        "secrets" => {
+            ["debrid", "servers", "trakt", "profilePins"]
+                .iter()
+                .any(|k| present(data.get(*k)))
+                || present(data.get("tmdb").and_then(|t| t.get("apiKey")))
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RecoveryRemoteRow {
+    pub section: String,
+    pub revision: i64,
+    pub encrypted: bool,
+    pub payload: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconcileOutcome {
+    Complete { new_fingerprint: String },
+    BlockedNewerOrUndated,
+    NeedsFreshStart { offer: PublicFreshStartOffer },
+}
+
+#[derive(Debug, Clone)]
+pub enum ReconcileError {
+    Conflict,
+    Other(String),
+}
+
+fn build_recovery_local_payload(
+    section: &str,
+    state: &DesktopState,
+    meta: &SyncMeta,
+    cur_debrid: &HashMap<DebridServiceType, String>,
+    cur_servers: &[MediaServerConfig],
+    user_tmdb: Option<(String, String)>,
+    now: u64,
+) -> Value {
+    if section == "secrets" {
+        let mut obj = Map::new();
+        obj.insert("formatVersion".into(), json!(1));
+        let mut debrid_map = Map::new();
+        for (svc, key) in cur_debrid {
+            if !key.trim().is_empty() {
+                debrid_map.insert(svc.wire_name().to_string(), json!(key));
+            }
+        }
+        if !debrid_map.is_empty() {
+            obj.insert("debrid".into(), Value::Object(debrid_map));
+        }
+        if !cur_servers.is_empty() {
+            let arr: Vec<Value> = cur_servers
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "name": s.name,
+                        "type": s.server_type.wire_name(),
+                        "baseUrl": s.base_url,
+                        "username": s.username,
+                        "userId": s.user_id,
+                        "password": s.password,
+                        "token": s.token,
+                        "enabled": s.enabled,
+                    })
+                })
+                .collect();
+            obj.insert("servers".into(), Value::Array(arr));
+        }
+        let mut pins = Map::new();
+        for p in &state.profiles {
+            if let Some(ref h) = p.pin_code {
+                if pin::is_hashed(h) {
+                    pins.insert(p.id.clone(), json!(h));
+                }
+            }
+        }
+        if !pins.is_empty() {
+            obj.insert("profilePins".into(), Value::Object(pins));
+        }
+        if let Some((api_key, lang)) = user_tmdb {
+            if !api_key.trim().is_empty() {
+                obj.insert("tmdb".into(), json!({ "apiKey": api_key, "language": lang }));
+            }
+        }
+        return Value::Object(obj);
+    }
+    build_section_payload_with_secrets(section, state, meta, cur_debrid, cur_servers, now)
+        .unwrap_or_else(|| json!({ "formatVersion": 1 }))
+}
+
+/// Exact port of Android `PasswordRecovery.reconcile`.
+/// - Decrypts every encrypted row first; readable rows that need applying are returned for apply.
+/// - Any unreadable row with `updated_at_ms == 0` OR `signed_in_at_ms == 0` OR
+///   `updated_at_ms >= signed_in_at_ms` returns `BlockedNewerOrUndated` (only password entry).
+/// - Proven key change (`!previous_fp.is_empty() && previous_fp != current_fp`, `!restoring`,
+///   `confirmed.is_none()`) automatically recovers older unreadable rows if local has data OR
+///   local synced that exact revision.
+/// - Otherwise requires explicit `confirmed` matching `(session_generation, remaining revisions)`.
+/// - Every replacement uses revision CAS (`last_rev = row.revision`). On conflict, returns
+///   `Err(ReconcileError::Conflict)` without updating fingerprint or reusing consent.
+#[allow(clippy::too_many_arguments)]
+async fn reconcile_private_rows<FApply, FApplyFut, FReplace, FReplaceFut>(
+    rows: &[RecoveryRemoteRow],
+    enc_key: &[u8; 32],
+    previous_fp: &str,
+    signed_in_at_ms: u64,
+    restoring: bool,
+    local_rev: impl Fn(&str) -> i64,
+    incomplete_addons: bool,
+    session_generation: u64,
+    confirmed: Option<&PublicFreshStartOffer>,
+    local_copy: impl Fn(&str) -> Value,
+    mut apply_readable: FApply,
+    mut replace_unreadable: FReplace,
+) -> Result<ReconcileOutcome, ReconcileError>
+where
+    FApply: FnMut(&RecoveryRemoteRow, Value) -> FApplyFut,
+    FApplyFut: std::future::Future<Output = Result<(), String>>,
+    FReplace: FnMut(&RecoveryRemoteRow, Value) -> FReplaceFut,
+    FReplaceFut: std::future::Future<Output = Result<(), ReconcileError>>,
+{
+    let current_fp = key_fingerprint(enc_key);
+    let mut unreadable: Vec<&RecoveryRemoteRow> = Vec::new();
+
+    for row in rows {
+        if !row.encrypted || row.revision <= 0 {
+            continue;
+        }
+        let plain = row
+            .payload
+            .as_deref()
+            .and_then(|p| decrypt_v1(p, enc_key));
+        match plain {
+            None => unreadable.push(row),
+            Some(text) => {
+                let parsed: Value = serde_json::from_str(&text)
+                    .map_err(|e| ReconcileError::Other(format!("Invalid JSON in {}: {e}", row.section)))?;
+                if restoring
+                    || local_rev(&row.section) != row.revision
+                    || (row.section == "addons" && incomplete_addons)
+                {
+                    apply_readable(row, parsed)
+                        .await
+                        .map_err(ReconcileError::Other)?;
+                }
+            }
+        }
+    }
+
+    // Newer or undated unreadable rows could belong to a newer password. Never authorize a reset.
+    if unreadable
+        .iter()
+        .any(|r| r.updated_at_ms == 0 || signed_in_at_ms == 0 || r.updated_at_ms >= signed_in_at_ms)
+    {
+        return Ok(ReconcileOutcome::BlockedNewerOrUndated);
+    }
+
+    let mut remaining: BTreeMap<String, i64> = unreadable
+        .iter()
+        .map(|r| (r.section.clone(), r.revision))
+        .collect();
+    let approved = confirmed
+        .map(|c| c.generation == session_generation && c.revisions == remaining)
+        .unwrap_or(false);
+    let changed = confirmed.is_none()
+        && !restoring
+        && !previous_fp.is_empty()
+        && previous_fp != current_fp;
+
+    for row in unreadable {
+        if !approved && !changed {
+            break;
+        }
+        let copy = local_copy(&row.section);
+        if approved
+            || local_rev(&row.section) == row.revision
+            || section_has_local_data(&row.section, &copy)
+        {
+            replace_unreadable(row, copy).await?;
+            remaining.remove(&row.section);
+        }
+    }
+
+    if !remaining.is_empty() {
+        return Ok(ReconcileOutcome::NeedsFreshStart {
+            offer: PublicFreshStartOffer {
+                generation: session_generation,
+                revisions: remaining,
+            },
+        });
+    }
+
+    Ok(ReconcileOutcome::Complete {
+        new_fingerprint: current_fp,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -2362,6 +2628,61 @@ pub async fn sync_all_two_way_locked(
     read_disk: impl Fn() -> DesktopState,
     write_disk: impl Fn(&DesktopState) -> Result<(), String>,
 ) -> Result<SyncRunOutcome, String> {
+    sync_all_two_way_with_confirmation_locked(
+        base_url,
+        client,
+        config_dir,
+        app_version,
+        state_lock,
+        read_disk,
+        write_disk,
+        None,
+    )
+    .await
+}
+
+fn parse_recovery_rows(rows: &[Value]) -> Vec<RecoveryRemoteRow> {
+    rows.iter()
+        .filter_map(|r| {
+            let sec = r["section"].as_str()?;
+            if !is_encrypted_section(sec) {
+                return None;
+            }
+            let rev = r["revision"].as_i64().unwrap_or(0);
+            if rev <= 0 {
+                return None;
+            }
+            let enc = r["encrypted"].as_bool().unwrap_or(false);
+            let payload = match r["payload"].as_str() {
+                Some(s) => Some(s.to_string()),
+                None => match r.get("payload") {
+                    Some(v) if !v.is_null() => Some(v.to_string()),
+                    _ => None,
+                },
+            };
+            let updated_at_ms = parse_server_time_ms(r["updated_at"].as_str());
+            Some(RecoveryRemoteRow {
+                section: sec.to_string(),
+                revision: rev,
+                encrypted: enc,
+                payload,
+                updated_at_ms,
+            })
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_all_two_way_with_confirmation_locked(
+    base_url: &str,
+    client: &Client,
+    config_dir: &PathBuf,
+    app_version: &str,
+    state_lock: &AsyncMutex<()>,
+    read_disk: impl Fn() -> DesktopState,
+    write_disk: impl Fn(&DesktopState) -> Result<(), String>,
+    confirmed_fresh_start: Option<PublicFreshStartOffer>,
+) -> Result<SyncRunOutcome, String> {
     let (mut session, enc_key, mut working_state, mut meta, now) = {
         let _guard = state_lock.lock().await;
         let session = load_session(config_dir).ok_or("Not signed in")?;
@@ -2393,6 +2714,10 @@ pub async fn sync_all_two_way_locked(
             meta.last_synced_language = None;
             meta.secrets_pulled = false;
             meta.dirty_pin_profiles.clear();
+            meta.key_fingerprint.clear();
+            meta.key_mismatch = false;
+            meta.restore_pending = false;
+            meta.fresh_start_offer = None;
             // B3: Keep pre-sign-in dirty Debrid keys & media servers on first link (empty sync_user_id);
             // only clear if switching from a different user account.
             if switching_from_other_user {
@@ -2407,6 +2732,13 @@ pub async fn sync_all_two_way_locked(
     let started_dirty_pins = meta.dirty_pin_profiles.clone();
     let started_dirty_debrid = meta.dirty_debrid_services.clone();
     let started_dirty_servers = meta.dirty_server_ids.clone();
+    let verify = password_recovery_needs_verification(
+        &enc_key,
+        &meta.key_fingerprint,
+        meta.restore_pending,
+        meta.key_mismatch,
+    );
+
     // Network I/O outside lock
     let section_keys: Vec<&str> = ACTIVE_SECTIONS.iter().map(|(k, _)| *k).collect();
     let mut rows =
@@ -2423,10 +2755,15 @@ pub async fn sync_all_two_way_locked(
     let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
     let mut section_errors: Vec<String> = Vec::new();
 
-    for row in rows {
+    // 1. Apply public sections normally (and encrypted sections when no verification pass is required).
+    for row in &rows {
         let Some(sec) = row["section"].as_str() else {
             continue;
         };
+        let enc = row["encrypted"].as_bool().unwrap_or(false);
+        if verify && is_encrypted_section(sec) {
+            continue;
+        }
         let rev = row["revision"].as_i64().unwrap_or(0);
         let last_seen = meta.revisions.get(sec).copied().unwrap_or(0);
         let has_unresolved = (sec == "addons" && working_state.addons.iter().any(|a| a.unresolved))
@@ -2434,8 +2771,7 @@ pub async fn sync_all_two_way_locked(
         if rev <= last_seen && !has_unresolved {
             continue;
         }
-        let enc = row["encrypted"].as_bool().unwrap_or(false);
-        if let Some(plain) = decode_row_payload(&row, enc, &enc_key) {
+        if let Some(plain) = decode_row_payload(row, enc, &enc_key) {
             if let Ok(val) = serde_json::from_str::<Value>(&plain) {
                 let resolved =
                     resolve_remote_section_io(client, sec, val, &working_state).await;
@@ -2466,8 +2802,203 @@ pub async fn sync_all_two_way_locked(
         }
     }
 
-    // Push changed sections independently so one failing section never stops the others
+    // 2. Run PasswordRecovery verification on ALL encrypted rows before any encrypted push.
+    if verify {
+        let confirmed_ref = confirmed_fresh_start.as_ref().filter(|c| {
+            meta.fresh_start_offer
+                .as_ref()
+                .map(|active| active.generation == c.generation && active.revisions == c.revisions)
+                .unwrap_or(false)
+        });
+        let private_keys: Vec<&str> = ACTIVE_SECTIONS
+            .iter()
+            .filter(|&&(_, enc)| enc)
+            .map(|&(k, _)| k)
+            .collect();
+        let mut private_rows = parse_recovery_rows(&rows);
+        let cur_debrid = debrid::load_all_keys(config_dir);
+        let cur_servers = servers::load_all_servers(config_dir);
+        let user_tmdb = tmdb::load_user_tmdb_config(config_dir);
+        let incomplete_addons = working_state.addons.iter().any(|a| a.unresolved);
+        let prev_fp_initial = meta.key_fingerprint.clone();
+        let restoring = meta.restore_pending;
+
+        for attempt in 0..2 {
+            let prev_fp = if attempt == 0 { prev_fp_initial.as_str() } else { "" };
+            let confirmed_arg = if attempt == 0 { confirmed_ref } else { None };
+            let applied_readable = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, i64, Value)>::new()));
+            let replaced_rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, i64, Value)>::new()));
+            let applied_for_cb = applied_readable.clone();
+            let replaced_for_cb = replaced_rows.clone();
+            let local_revs_snapshot = meta.revisions.clone();
+            let working_snapshot = working_state.clone();
+            let meta_snapshot = meta.clone();
+
+            let outcome = reconcile_private_rows(
+                &private_rows,
+                &enc_key,
+                prev_fp,
+                session.signed_in_at_ms,
+                restoring,
+                |sec| local_revs_snapshot.get(sec).copied().unwrap_or(0),
+                incomplete_addons,
+                session.session_generation,
+                confirmed_arg,
+                |sec| {
+                    build_recovery_local_payload(
+                        sec,
+                        &working_snapshot,
+                        &meta_snapshot,
+                        &cur_debrid,
+                        &cur_servers,
+                        user_tmdb.clone(),
+                        now,
+                    )
+                },
+                |row, parsed| {
+                    let sec = row.section.clone();
+                    let rev = row.revision;
+                    let applied_for_cb = applied_for_cb.clone();
+                    async move {
+                        if let Ok(mut g) = applied_for_cb.lock() {
+                            g.push((sec, rev, parsed));
+                        }
+                        Ok(())
+                    }
+                },
+                |row, copy| {
+                    let sec = row.section.clone();
+                    let last_rev = row.revision;
+                    let base_url = base_url.to_string();
+                    let client = client.clone();
+                    let config_dir = config_dir.clone();
+                    let device_id = meta_snapshot.device_id.clone();
+                    let mut sess_clone = session.clone();
+                    let replaced_for_cb = replaced_for_cb.clone();
+                    async move {
+                        match upload_section_once(
+                            &base_url,
+                            &client,
+                            &config_dir,
+                            &mut sess_clone,
+                            &enc_key,
+                            &device_id,
+                            &sec,
+                            true,
+                            last_rev,
+                            &copy,
+                        )
+                        .await
+                        {
+                            Ok(UploadOutcome::Saved(new_rev)) => {
+                                if let Ok(mut g) = replaced_for_cb.lock() {
+                                    g.push((sec, new_rev, copy));
+                                }
+                                Ok(())
+                            }
+                            Ok(UploadOutcome::Conflict) => Err(ReconcileError::Conflict),
+                            Err(e) => Err(ReconcileError::Other(e)),
+                        }
+                    }
+                },
+            )
+            .await;
+
+            // Apply readable decrypted rows before evaluating conflicts or remaining offers.
+            let applied_list = applied_readable.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+            for (sec, rev, val) in applied_list {
+                let resolved = resolve_remote_section_io(client, &sec, val, &working_state).await;
+                apply_resolved_section_to_state(resolved.clone(), &mut working_state, &mut meta, now);
+                remote_merges_for_commit.push(resolved);
+                meta.revisions.insert(sec.clone(), rev);
+                if let Some(rebuilt) = build_section_payload_with_secrets(
+                    &sec,
+                    &working_state,
+                    &meta,
+                    &cur_debrid,
+                    &cur_servers,
+                    now,
+                ) {
+                    meta.hashes.insert(sec, hash_json(&rebuilt));
+                }
+            }
+
+            // Record completed CAS replacements even if a later row conflicted.
+            let replaced_list = replaced_rows.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+            for (sec, new_rev, copy) in replaced_list {
+                meta.revisions.insert(sec.clone(), new_rev);
+                meta.hashes.insert(sec.clone(), hash_json(&copy));
+                if sec == "secrets" {
+                    meta.secrets_pulled = true;
+                    meta.raw_sections.insert("secrets".to_string(), copy);
+                }
+            }
+
+            match outcome {
+                Ok(ReconcileOutcome::Complete { new_fingerprint }) => {
+                    meta.key_fingerprint = new_fingerprint;
+                    meta.restore_pending = false;
+                    meta.key_mismatch = false;
+                    meta.fresh_start_offer = None;
+                    break;
+                }
+                Ok(ReconcileOutcome::BlockedNewerOrUndated) => {
+                    meta.key_mismatch = true;
+                    meta.fresh_start_offer = None;
+                    section_errors.push(
+                        "Encrypted account data could not be read with the current password. Enter the account password that matches your other devices.".to_string(),
+                    );
+                    break;
+                }
+                Ok(ReconcileOutcome::NeedsFreshStart { offer }) => {
+                    meta.key_mismatch = true;
+                    meta.fresh_start_offer = Some(offer);
+                    section_errors.push(
+                        "Older encrypted account data could not be read. Review and confirm Start fresh if you want to replace it with this device.".to_string(),
+                    );
+                    break;
+                }
+                Err(ReconcileError::Conflict) if attempt == 0 => {
+                    // CAS conflict: re-read winning private rows without reusing consent!
+                    if let Ok(fresh_rows) =
+                        fetch_sections_from(base_url, client, config_dir, &mut session, &private_keys).await
+                    {
+                        private_rows = parse_recovery_rows(&fresh_rows);
+                        continue;
+                    }
+                    meta.key_mismatch = true;
+                    meta.fresh_start_offer = None;
+                    section_errors.push("Recovery conflict: could not re-read encrypted rows.".to_string());
+                    break;
+                }
+                Err(ReconcileError::Conflict) => {
+                    meta.key_mismatch = true;
+                    meta.fresh_start_offer = None;
+                    section_errors.push("Recovery conflict while replacing encrypted rows.".to_string());
+                    break;
+                }
+                Err(ReconcileError::Other(e)) => {
+                    meta.key_mismatch = true;
+                    section_errors.push(format!("recovery: {e}"));
+                    break;
+                }
+            }
+        }
+    }
+
+    // Push changed sections independently so one failing section never stops the others.
+    // While key_mismatch is true, encrypted sections MUST NOT be pushed!
+    let block_encrypted = meta.key_mismatch
+        || password_recovery_needs_verification(
+            &enc_key,
+            &meta.key_fingerprint,
+            meta.restore_pending,
+            meta.key_mismatch,
+        );
     for &(sec, enc) in ACTIVE_SECTIONS {
+        if block_encrypted && enc {
+            continue;
+        }
         match push_section_with_conflict_retry(
             base_url,
             client,
@@ -2595,7 +3126,16 @@ pub async fn push_pending_sections_locked(
     let mut remote_merges_for_commit: Vec<ResolvedRemoteSection> = Vec::new();
     let mut section_errors: Vec<String> = Vec::new();
 
+    let block_encrypted = password_recovery_needs_verification(
+        &enc_key,
+        &meta.key_fingerprint,
+        meta.restore_pending,
+        meta.key_mismatch,
+    );
     for &(sec, enc) in ACTIVE_SECTIONS {
+        if block_encrypted && enc {
+            continue;
+        }
         match push_section_with_conflict_retry(
             base_url,
             client,
@@ -2773,9 +3313,18 @@ pub(crate) async fn sign_out_with_flush_at(
             (session, enc_key, snapshot, meta, now_ms())
         };
 
+        let block_encrypted = password_recovery_needs_verification(
+            &enc_key,
+            &meta.key_fingerprint,
+            meta.restore_pending,
+            meta.key_mismatch,
+        );
         // Reachability check + flush all dirty sections
         let _ = fetch_sections_from(base_url, client, config_dir, &mut session, &["settings"]).await?;
         for &(sec, enc) in ACTIVE_SECTIONS {
+            if block_encrypted && enc {
+                continue;
+            }
             let _ = push_section_with_conflict_retry(
                 base_url,
                 client,
@@ -2909,6 +3458,8 @@ mod sync_tests {
             refresh_token: "test-refresh-token".to_string(),
             enc_key_b64: b64url_encode(enc_key),
             needs_reauth: false,
+            signed_in_at_ms: 0,
+            session_generation: 0,
         }
     }
 
@@ -4248,6 +4799,7 @@ mod sync_tests {
 
         let mut meta = load_sync_meta(&dir);
         meta.sync_user_id = session.user_id.clone();
+        meta.key_fingerprint = key_fingerprint(&enc_key);
         meta.secrets_pulled = true;
         let now = now_ms();
         for &(sec, _) in ACTIVE_SECTIONS {
@@ -4654,6 +5206,7 @@ mod sync_tests {
 
         let mut meta = load_sync_meta(&dir);
         meta.sync_user_id = session.user_id.clone();
+        meta.key_fingerprint = key_fingerprint(&enc_key);
         meta.secrets_pulled = true;
         meta.revisions.insert("secrets".to_string(), 1);
         meta.hashes.insert("secrets".to_string(), hash_json(&remote_v1));
@@ -5149,5 +5702,234 @@ mod sync_tests {
 
         srv.abort();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn part_a_proven_key_change_recovers_from_local_data_and_exact_revision() {
+        let old_key = [1u8; 32];
+        let new_key = [2u8; 32];
+        let old_fp = key_fingerprint(&old_key);
+        let new_fp = key_fingerprint(&new_key);
+        let old_ct_addons = encrypt_v1(r#"{"formatVersion":1,"addons":[]}"#, &old_key).unwrap();
+        let old_ct_progress = encrypt_v1(r#"{"formatVersion":1,"items":[]}"#, &old_key).unwrap();
+
+        let rows = vec![
+            // Local has live addon data -> auto-recovers even without matching revision
+            RecoveryRemoteRow {
+                section: "addons".to_string(),
+                revision: 7,
+                encrypted: true,
+                payload: Some(old_ct_addons),
+                updated_at_ms: 1000,
+            },
+            // Local progress is empty, BUT local synced exact revision 5 -> auto-recovers!
+            RecoveryRemoteRow {
+                section: "progress".to_string(),
+                revision: 5,
+                encrypted: true,
+                payload: Some(old_ct_progress),
+                updated_at_ms: 1000,
+            },
+        ];
+
+        let mut replaced: Vec<String> = Vec::new();
+        let out = reconcile_private_rows(
+            &rows,
+            &new_key,
+            &old_fp,
+            2000,
+            false,
+            |sec| if sec == "progress" { 5 } else { 0 },
+            false,
+            1,
+            None,
+            |sec| {
+                if sec == "addons" {
+                    json!({ "formatVersion": 1, "addons": [{ "manifestUrl": "https://example.com/manifest.json", "name": "Demo", "enabled": true, "order": 0 }] })
+                } else {
+                    json!({ "formatVersion": 1, "items": [] })
+                }
+            },
+            |_row, _val| async { Ok(()) },
+            |row, _copy| {
+                replaced.push(row.section.clone());
+                async { Ok(()) }
+            },
+        )
+        .await
+        .expect("reconcile ok");
+
+        assert_eq!(
+            out,
+            ReconcileOutcome::Complete {
+                new_fingerprint: new_fp
+            }
+        );
+        assert_eq!(replaced, vec!["addons".to_string(), "progress".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn part_a_unproven_change_offers_start_fresh_and_newer_or_undated_blocks() {
+        let old_key = [3u8; 32];
+        let new_key = [4u8; 32];
+        let old_ct = encrypt_v1(r#"{"formatVersion":1,"addons":[]}"#, &old_key).unwrap();
+
+        // 1) Empty previous_fp (unproven change) with older row -> NeedsFreshStart (never overwrites)
+        let older_rows = vec![RecoveryRemoteRow {
+            section: "addons".to_string(),
+            revision: 4,
+            encrypted: true,
+            payload: Some(old_ct.clone()),
+            updated_at_ms: 1000,
+        }];
+        let mut replaced_count = 0usize;
+        let out1 = reconcile_private_rows(
+            &older_rows,
+            &new_key,
+            "",
+            2000,
+            false,
+            |_| 0,
+            false,
+            9,
+            None,
+            |_| json!({ "formatVersion": 1, "addons": [] }),
+            |_, _| async { Ok(()) },
+            |_, _| {
+                replaced_count += 1;
+                async { Ok(()) }
+            },
+        )
+        .await
+        .expect("reconcile ok");
+        assert_eq!(replaced_count, 0);
+        let offer = match out1 {
+            ReconcileOutcome::NeedsFreshStart { offer } => offer,
+            other => panic!("expected NeedsFreshStart, got {other:?}"),
+        };
+        assert_eq!(offer.generation, 9);
+        assert_eq!(offer.revisions.get("addons"), Some(&4));
+
+        // 2) Confirming with matching (generation, revisions) allows explicit Start Fresh replacement
+        let mut confirmed_replaced = 0usize;
+        let out2 = reconcile_private_rows(
+            &older_rows,
+            &new_key,
+            "",
+            2000,
+            false,
+            |_| 0,
+            false,
+            9,
+            Some(&offer),
+            |_| json!({ "formatVersion": 1, "addons": [] }),
+            |_, _| async { Ok(()) },
+            |_, _| {
+                confirmed_replaced += 1;
+                async { Ok(()) }
+            },
+        )
+        .await
+        .expect("confirmed reconcile ok");
+        assert_eq!(confirmed_replaced, 1);
+        assert_eq!(
+            out2,
+            ReconcileOutcome::Complete {
+                new_fingerprint: key_fingerprint(&new_key)
+            }
+        );
+
+        // 3) Newer row (updated_at_ms >= signed_in_at_ms) -> BlockedNewerOrUndated, NO offer
+        let newer_rows = vec![RecoveryRemoteRow {
+            section: "addons".to_string(),
+            revision: 4,
+            encrypted: true,
+            payload: Some(old_ct.clone()),
+            updated_at_ms: 2000,
+        }];
+        let out3 = reconcile_private_rows(
+            &newer_rows,
+            &new_key,
+            &key_fingerprint(&old_key),
+            2000,
+            false,
+            |_| 4,
+            false,
+            9,
+            Some(&offer),
+            |_| json!({ "formatVersion": 1, "addons": [] }),
+            |_, _| async { Ok(()) },
+            |_, _| async { panic!("must never replace newer row") },
+        )
+        .await
+        .expect("blocked ok");
+        assert_eq!(out3, ReconcileOutcome::BlockedNewerOrUndated);
+
+        // 4) Undated row (updated_at_ms == 0) -> BlockedNewerOrUndated
+        let undated_rows = vec![RecoveryRemoteRow {
+            section: "addons".to_string(),
+            revision: 4,
+            encrypted: true,
+            payload: Some(old_ct),
+            updated_at_ms: 0,
+        }];
+        let out4 = reconcile_private_rows(
+            &undated_rows,
+            &new_key,
+            &key_fingerprint(&old_key),
+            2000,
+            false,
+            |_| 4,
+            false,
+            9,
+            None,
+            |_| json!({ "formatVersion": 1, "addons": [] }),
+            |_, _| async { Ok(()) },
+            |_, _| async { panic!("must never replace undated row") },
+        )
+        .await
+        .expect("blocked ok");
+        assert_eq!(out4, ReconcileOutcome::BlockedNewerOrUndated);
+    }
+
+    #[tokio::test]
+    async fn part_a_cas_conflict_returns_conflict_without_checkpointing() {
+        let old_key = [5u8; 32];
+        let new_key = [6u8; 32];
+        let old_ct = encrypt_v1(r#"{"formatVersion":1,"addons":[]}"#, &old_key).unwrap();
+        let rows = vec![RecoveryRemoteRow {
+            section: "addons".to_string(),
+            revision: 3,
+            encrypted: true,
+            payload: Some(old_ct),
+            updated_at_ms: 1000,
+        }];
+        let res = reconcile_private_rows(
+            &rows,
+            &new_key,
+            &key_fingerprint(&old_key),
+            2000,
+            false,
+            |_| 3,
+            false,
+            1,
+            None,
+            |_| json!({ "formatVersion": 1, "addons": [] }),
+            |_, _| async { Ok(()) },
+            |_, _| async { Err(ReconcileError::Conflict) },
+        )
+        .await;
+        assert!(matches!(res, Err(ReconcileError::Conflict)));
+    }
+
+    #[test]
+    fn part_a_no_push_before_verification_gate() {
+        let key_a = [7u8; 32];
+        let fp_a = key_fingerprint(&key_a);
+        assert!(password_recovery_needs_verification(&key_a, "", false, false));
+        assert!(password_recovery_needs_verification(&key_a, "wrong", false, false));
+        assert!(password_recovery_needs_verification(&key_a, &fp_a, true, false));
+        assert!(password_recovery_needs_verification(&key_a, &fp_a, false, true));
+        assert!(!password_recovery_needs_verification(&key_a, &fp_a, false, false));
     }
 }

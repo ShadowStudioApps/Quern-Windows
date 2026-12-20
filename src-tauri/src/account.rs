@@ -2,6 +2,7 @@ use crate::crypto::{b64url_decode, b64url_encode, derive_keys, normalize_email};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -30,6 +31,19 @@ pub struct StoredAccountSession {
     /// S1: Set ONLY when /auth/v1/token rejects a refresh with `invalid_grant` (HTTP 400/401).
     #[serde(default)]
     pub needs_reauth: bool,
+    /// Server `user.last_sign_in_at` epoch ms, used by PasswordRecovery to reject newer/undated rows.
+    #[serde(default)]
+    pub signed_in_at_ms: u64,
+    /// Incremented on every fresh sign-in / re-auth grant so FreshStartOffer stays bound to this login.
+    #[serde(default)]
+    pub session_generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicFreshStartOffer {
+    pub generation: u64,
+    pub revisions: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -43,6 +57,79 @@ pub struct PublicAccountState {
     pub synced_profiles_count: usize,
     #[serde(default)]
     pub needs_reauth: bool,
+    #[serde(default)]
+    pub key_mismatch: bool,
+    #[serde(default)]
+    pub fresh_start_offer: Option<PublicFreshStartOffer>,
+}
+
+/// Parses Supabase/PostgreSQL timestamps such as `2026-11-23T10:15:30.123456+00:00`,
+/// `2026-11-23T10:15:30Z`, or `2026-11-23 10:15:30+02:00`; returns `0` when invalid/missing.
+/// Exact port of Android `QuernAccount.parseServerTime`.
+pub fn parse_server_time_ms(text: Option<&str>) -> u64 {
+    let Some(raw) = text.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    let s = raw.replace(' ', "T");
+    // Must start with YYYY-MM-DDTHH:MM:SS
+    if s.len() < 19 {
+        return 0;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' || bytes[16] != b':' {
+        return 0;
+    }
+    let year: i64 = s[0..4].parse().ok().unwrap_or(0);
+    let month: u32 = s[5..7].parse().ok().unwrap_or(0);
+    let day: u32 = s[8..10].parse().ok().unwrap_or(0);
+    let hour: i64 = s[11..13].parse().ok().unwrap_or(-1);
+    let min: i64 = s[14..16].parse().ok().unwrap_or(-1);
+    let sec: i64 = s[17..19].parse().ok().unwrap_or(-1);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour) || !(0..=59).contains(&min) || !(0..=60).contains(&sec)
+    {
+        return 0;
+    }
+    // Strip optional fractional seconds (e.g. `.123456`)
+    let mut rest = &s[19..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let end = after_dot
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after_dot.len());
+        rest = &after_dot[end..];
+    }
+    let offset_secs: i64 = if rest.is_empty() || rest == "Z" || rest == "z" {
+        0
+    } else if rest.len() == 6 && (rest.starts_with('+') || rest.starts_with('-')) && &rest[3..4] == ":" {
+        let sign: i64 = if rest.starts_with('-') { -1 } else { 1 };
+        let oh: i64 = match rest[1..3].parse() { Ok(v) => v, Err(_) => return 0 };
+        let om: i64 = match rest[4..6].parse() { Ok(v) => v, Err(_) => return 0 };
+        if oh > 23 || om > 59 { return 0; }
+        sign * (oh * 3600 + om * 60)
+    } else if rest.len() == 3 && (rest.starts_with('+') || rest.starts_with('-')) {
+        let sign: i64 = if rest.starts_with('-') { -1 } else { 1 };
+        let oh: i64 = match rest[1..3].parse() { Ok(v) => v, Err(_) => return 0 };
+        if oh > 23 { return 0; }
+        sign * oh * 3600
+    } else {
+        return 0;
+    };
+
+    // Howard Hinnant days_from_civil (exact Gregorian calendar -> Unix days)
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400; // [0, 399]
+    let m = month as i64;
+    let d = day as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    let days = era * 146_097 + doe - 719_468;
+    let utc_secs = days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs;
+    if utc_secs <= 0 {
+        0
+    } else {
+        (utc_secs as u64).saturating_mul(1000)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,6 +368,8 @@ pub async fn sign_in_email_password(
         .ok_or("Missing user id")?
         .to_string();
 
+    let prev_gen = load_session(config_dir).map(|s| s.session_generation).unwrap_or(0);
+    let signed_in_at_ms = parse_server_time_ms(root["user"]["last_sign_in_at"].as_str());
     let session = StoredAccountSession {
         email: clean_email,
         user_id,
@@ -288,21 +377,22 @@ pub async fn sign_in_email_password(
         refresh_token,
         enc_key_b64: b64url_encode(&derived.enc_key),
         needs_reauth: false,
+        signed_in_at_ms,
+        session_generation: prev_gen.saturating_add(1),
     };
     save_session(config_dir, &session)?;
     Ok(session)
 }
 
-/// R1: Returned when re-auth derives a different encryption key than the stored session.
-const PASSWORD_CHANGED_REAUTH_ERR: &str =
-    "Your password was changed. Use Sign Out, then sign in again with the new password.";
-
-/// S1/R1: Re-authenticates an expired (`needs_reauth`) session using the stored email and password.
-/// - Password changed (`derived.enc_key != stored enc_key_b64`, constant-time): refuses without
-///   hitting `/auth/v1/token` or modifying disk, keeping `needs_reauth = true`.
+/// A2: Re-authenticates an expired or key-mismatch session using the stored email and password.
 /// - Same password & same `user_id`: saves new tokens, clears `needs_reauth`, keeps `enc_key_b64`,
-///   and leaves desktop state, sync meta, dirty maps, tombstones, and all DPAPI files untouched.
-/// - Different `user_id`: refuses without modifying disk state and instructs the user to Sign Out.
+///   updates `signed_in_at_ms` and increments `session_generation`.
+/// - Changed password (different `derived.enc_key`) accepted by server for the SAME `user_id`:
+///   saves the new tokens & new `enc_key_b64`, updates `signed_in_at_ms` and increments
+///   `session_generation`, clears `needs_reauth`, and leaves `sync_meta.key_fingerprint` untouched
+///   (still holding the OLD key's fingerprint) so `PasswordRecovery::reconcile` verifies all private
+///   rows before ANY encrypted push.
+/// - Wrong password (server rejects) or different `user_id`: refuses without modifying disk state.
 pub(crate) async fn reauthenticate_same_account_at(
     base_url: &str,
     client: &Client,
@@ -321,12 +411,6 @@ pub(crate) async fn reauthenticate_same_account_at(
     let derived = tokio::task::spawn_blocking(move || derive_keys(&email_for_kdf, &pass_for_kdf))
         .await
         .map_err(|e| format!("Key derivation failed: {e}"))?;
-
-    let stored_enc_key = b64url_decode(&existing.enc_key_b64)
-        .map_err(|_| PASSWORD_CHANGED_REAUTH_ERR.to_string())?;
-    if !crate::pin::constant_time_eq(&derived.enc_key, &stored_enc_key) {
-        return Err(PASSWORD_CHANGED_REAUTH_ERR.to_string());
-    }
 
     let url = format!("{base_url}/auth/v1/token?grant_type=password");
     let body = serde_json::json!({
@@ -378,15 +462,23 @@ pub(crate) async fn reauthenticate_same_account_at(
         .as_str()
         .unwrap_or_default()
         .to_string();
+    let signed_in_at_ms = parse_server_time_ms(root["user"]["last_sign_in_at"].as_str());
+    let stored_enc_key = b64url_decode(&existing.enc_key_b64).unwrap_or_default();
+    let same_key = crate::pin::constant_time_eq(&derived.enc_key, &stored_enc_key);
 
     let updated = StoredAccountSession {
         email: existing.email,
         user_id: existing.user_id,
         access_token,
         refresh_token,
-        // Preserve existing encryption key fingerprint on password-reset recovery.
-        enc_key_b64: existing.enc_key_b64,
+        enc_key_b64: if same_key {
+            existing.enc_key_b64
+        } else {
+            b64url_encode(&derived.enc_key)
+        },
         needs_reauth: false,
+        signed_in_at_ms,
+        session_generation: existing.session_generation.saturating_add(1),
     };
     save_session(config_dir, &updated)?;
     Ok(updated)
@@ -507,6 +599,8 @@ mod dpapi_session_tests {
             refresh_token: "dummy-refresh-token-not-real".to_string(),
             enc_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
             needs_reauth: false,
+            signed_in_at_ms: 0,
+            session_generation: 0,
         };
 
         // 1. Write legacy plain-text JSON
@@ -587,6 +681,8 @@ mod dpapi_session_tests {
             refresh_token: "old-refresh-token".to_string(),
             enc_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
             needs_reauth: false,
+            signed_in_at_ms: 0,
+            session_generation: 0,
         }
     }
 
@@ -718,40 +814,78 @@ mod dpapi_session_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn parses_supabase_server_timestamps() {
+        assert_eq!(parse_server_time_ms(Some("2026-11-23T10:15:30.123456+00:00")), 1795428930000);
+        assert_eq!(parse_server_time_ms(Some("2026-11-23 12:15:30+02:00")), 1795428930000);
+        assert_eq!(parse_server_time_ms(Some("2026-11-23T10:15:30Z")), 1795428930000);
+        assert_eq!(parse_server_time_ms(Some("not-a-timestamp")), 0);
+        assert_eq!(parse_server_time_ms(None), 0);
+    }
+
     #[tokio::test]
-    async fn r1_reauth_changed_password_refuses_and_keeps_needs_reauth() {
+    async fn a2_reauth_changed_password_updates_key_and_preserves_recovery_state() {
         use std::sync::atomic::Ordering;
-        let dir = make_temp_dir("r1_changed_pw");
+        let dir = make_temp_dir("a2_changed_pw");
         let mut sess = dummy_session();
-        sess.enc_key_b64 = b64url_encode(&derive_keys(&sess.email, "old-password-1").enc_key);
+        let old_key = derive_keys(&sess.email, "old-password-1").enc_key;
+        let new_key = derive_keys(&sess.email, "new-password-2").enc_key;
+        sess.enc_key_b64 = b64url_encode(&old_key);
         sess.needs_reauth = true;
+        sess.session_generation = 2;
         save_session(&dir, &sess).unwrap();
 
-        let (srv_url, hits, srv) = spawn_mock_auth_server(
-            200,
-            r#"{"access_token":"should-not-save","refresh_token":"should-not-save","user":{"id":"00000000-0000-0000-0000-000000000001"}}"#.to_string(),
+        // 1. Server rejects wrong password -> disk untouched, needs_reauth stays true
+        let (bad_url, _h_bad, s_bad) = spawn_mock_auth_server(
+            400,
+            r#"{"error_code":"invalid_credentials","msg":"Invalid login credentials"}"#.to_string(),
             0,
         )
         .await;
+        let _ = reauthenticate_same_account_at(
+            &bad_url,
+            &Client::new(),
+            &dir,
+            "wrong-password".to_string(),
+        )
+        .await
+        .expect_err("wrong password must fail");
+        let after_bad = load_session(&dir).unwrap();
+        assert!(after_bad.needs_reauth);
+        assert_eq!(after_bad.enc_key_b64, sess.enc_key_b64);
+        s_bad.abort();
 
-        let err = reauthenticate_same_account_at(
-            &srv_url,
+        // 2. Server accepts changed password for SAME user_id -> saves new key, bumps generation,
+        //    parses last_sign_in_at, and leaves sync_meta untouched for PasswordRecovery
+        let marker_path = dir.join("sync_meta.json");
+        let old_meta_json = r#"{"deviceId":"abcdefghijkl","keyFingerprint":"old-fp-marker"}"#;
+        fs::write(&marker_path, old_meta_json).unwrap();
+
+        let (ok_url, hits, s_ok) = spawn_mock_auth_server(
+            200,
+            r#"{"access_token":"new-at","refresh_token":"new-rt","user":{"id":"00000000-0000-0000-0000-000000000001","last_sign_in_at":"2026-11-23T10:15:30Z"}}"#.to_string(),
+            0,
+        )
+        .await;
+        let updated = reauthenticate_same_account_at(
+            &ok_url,
             &Client::new(),
             &dir,
             "new-password-2".to_string(),
         )
         .await
-        .expect_err("changed password must be refused");
-        assert_eq!(err, PASSWORD_CHANGED_REAUTH_ERR);
-        assert_eq!(hits.load(Ordering::SeqCst), 0, "must not send token request");
+        .expect("changed password accepted by server must succeed");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(!updated.needs_reauth);
+        assert_eq!(updated.access_token, "new-at");
+        assert_eq!(updated.enc_key_b64, b64url_encode(&new_key));
+        assert_ne!(updated.enc_key_b64, sess.enc_key_b64);
+        assert_eq!(updated.session_generation, 3);
+        assert_eq!(updated.signed_in_at_ms, 1795428930000);
+        // Existing sync_meta.keyFingerprint MUST stay untouched so PasswordRecovery runs next!
+        assert_eq!(fs::read_to_string(&marker_path).unwrap(), old_meta_json);
 
-        let after = load_session(&dir).expect("session must remain on disk");
-        assert!(after.needs_reauth);
-        assert_eq!(after.access_token, sess.access_token);
-        assert_eq!(after.refresh_token, sess.refresh_token);
-        assert_eq!(after.enc_key_b64, sess.enc_key_b64);
-
-        srv.abort();
+        s_ok.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }
