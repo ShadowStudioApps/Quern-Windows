@@ -1983,8 +1983,8 @@ export function SettingsView({
                 <div
                   style={{
                     display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
-                    gap: 10,
+                    gridTemplateColumns: "repeat(auto-fill, minmax(148px, 1fr))",
+                    gap: 12,
                   }}
                 >
                   {APP_ICON_OPTIONS.map((opt) => {
@@ -2003,8 +2003,10 @@ export function SettingsView({
                         style={{
                           display: "flex",
                           flexDirection: "column",
-                          gap: 9,
-                          padding: 12,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          gap: 10,
+                          padding: "16px 12px",
                           borderRadius: 14,
                           background: selected ? "var(--q-accent-soft)" : "rgba(255,255,255,0.04)",
                           border: selected
@@ -2012,61 +2014,47 @@ export function SettingsView({
                             : "1px solid var(--q-border)",
                           color: "#fff",
                           cursor: "pointer",
-                          textAlign: "start",
+                          textAlign: "center",
                         }}
                       >
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 13, fontWeight: 600 }}>
-                          <span>{label}</span>
-                          {selected && <Check size={14} strokeWidth={2.5} />}
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <div
-                            style={{
-                              position: "relative",
-                              width: 52,
-                              height: 52,
-                              borderRadius: 12,
-                              overflow: "hidden",
-                              flexShrink: 0,
-                            }}
-                          >
-                            <img
-                              src={opt.background}
-                              alt=""
-                              style={{
-                                position: "absolute",
-                                inset: 0,
-                                width: "100%",
-                                height: "100%",
-                                objectFit: "cover",
-                                transform: "scale(1.5)",
-                              }}
-                            />
-                            <img
-                              src={opt.foreground}
-                              alt=""
-                              style={{
-                                position: "absolute",
-                                inset: 0,
-                                width: "100%",
-                                height: "100%",
-                                objectFit: "cover",
-                                transform: "scale(1.5)",
-                              }}
-                            />
-                          </div>
+                        <div
+                          style={{
+                            position: "relative",
+                            width: 80,
+                            height: 80,
+                            borderRadius: 18,
+                            overflow: "hidden",
+                            flexShrink: 0,
+                          }}
+                        >
                           <img
-                            src={opt.banner}
+                            src={opt.background}
                             alt=""
                             style={{
-                              flex: 1,
-                              minWidth: 0,
-                              aspectRatio: "16 / 9",
+                              position: "absolute",
+                              inset: 0,
+                              width: "100%",
+                              height: "100%",
                               objectFit: "cover",
-                              borderRadius: 8,
-                              display: "block",
+                              transform: "scale(1.5)",
                             }}
                           />
+                          <img
+                            src={opt.foreground}
+                            alt=""
+                            style={{
+                              position: "absolute",
+                              inset: 0,
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "cover",
+                              transform: "scale(1.5)",
+                            }}
+                          />
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
+                          <span>{label}</span>
+                          {selected && <Check size={14} strokeWidth={2.5} />}
                         </div>
                       </button>
                     );

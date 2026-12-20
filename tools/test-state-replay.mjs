@@ -1486,7 +1486,7 @@ console.log("i18n Part C tests passed (1/1)");
   for (const opt of APP_ICON_OPTIONS) {
     assert.ok(fs.existsSync(path.resolve("public", opt.foreground.replace(/^\//, ""))), `missing fg ${opt.foreground}`);
     assert.ok(fs.existsSync(path.resolve("public", opt.background.replace(/^\//, ""))), `missing bg ${opt.background}`);
-    assert.ok(fs.existsSync(path.resolve("public", opt.banner.replace(/^\//, ""))), `missing banner ${opt.banner}`);
+    assert.ok(!("banner" in opt), `unexpected banner field on ${opt.key}`);
     assert.ok(fs.existsSync(path.resolve(`src-tauri/icons/runtime/${opt.variant}.rgba`)), `missing runtime rgba ${opt.variant}`);
   }
   assert.ok(fs.existsSync(path.resolve("src-tauri/icons/icon.ico")), "bundled icon.ico missing");

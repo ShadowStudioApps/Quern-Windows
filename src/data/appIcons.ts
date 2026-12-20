@@ -15,7 +15,6 @@ export interface AppIconDef {
   labelAr: string;
   foreground: string;
   background: string;
-  banner: string;
 }
 
 export const DEFAULT_APP_ICON: AppIconOption = "AMOLED";
@@ -29,7 +28,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "سليت",
     foreground: "/icons/prism_icon_slate_foreground.png",
     background: "/icons/prism_icon_slate_background.png",
-    banner: "/icons/prism_tv_banner_slate.png",
   },
   {
     key: "LIGHT_GRAY",
@@ -38,7 +36,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "جمشت",
     foreground: "/icons/prism_icon_platinum_foreground.png",
     background: "/icons/prism_icon_platinum_background.png",
-    banner: "/icons/prism_tv_banner_platinum.png",
   },
   {
     key: "AMOLED",
@@ -47,7 +44,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "ياقوت أحمر",
     foreground: "/icons/prism_icon_glossy_foreground.png",
     background: "/icons/prism_icon_glossy_background.png",
-    banner: "/icons/prism_tv_banner_glossy.png",
   },
   {
     key: "OCEAN_BLUE",
@@ -56,7 +52,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "توباز",
     foreground: "/icons/prism_icon_ocean_foreground.png",
     background: "/icons/prism_icon_ocean_background.png",
-    banner: "/icons/prism_tv_banner_ocean.png",
   },
   {
     key: "AURORA_GRADIENT",
@@ -65,7 +60,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "الشفق",
     foreground: "/icons/prism_icon_aurora_foreground.png",
     background: "/icons/prism_icon_aurora_background.png",
-    banner: "/icons/prism_tv_banner_aurora.png",
   },
   {
     key: "SUNSET_GRADIENT",
@@ -74,7 +68,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "الغروب",
     foreground: "/icons/prism_icon_sunset_foreground.png",
     background: "/icons/prism_icon_sunset_background.png",
-    banner: "/icons/prism_tv_banner_sunset.png",
   },
   {
     key: "EMERALD",
@@ -83,7 +76,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "زمرد",
     foreground: "/icons/prism_icon_emerald_foreground.png",
     background: "/icons/prism_icon_emerald_background.png",
-    banner: "/icons/prism_tv_banner_emerald.png",
   },
   {
     key: "ROSE_GOLD",
@@ -92,7 +84,6 @@ export const APP_ICON_OPTIONS: AppIconDef[] = [
     labelAr: "ذهبي وردي",
     foreground: "/icons/prism_icon_rosegold_foreground.png",
     background: "/icons/prism_icon_rosegold_background.png",
-    banner: "/icons/prism_tv_banner_rosegold.png",
   },
 ];
 
