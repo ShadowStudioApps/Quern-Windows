@@ -171,20 +171,6 @@ pub fn generate_uuid_v4() -> String {
     )
 }
 
-pub fn to_public(cfg: &MediaServerConfig, sync_ready: bool) -> PublicMediaServer {
-    PublicMediaServer {
-        id: cfg.id.clone(),
-        name: cfg.name.clone(),
-        server_type: cfg.server_type,
-        base_url: cfg.base_url.clone(),
-        username: cfg.username.clone(),
-        enabled: cfg.enabled,
-        has_token: !cfg.token.trim().is_empty(),
-        has_password: !cfg.password.trim().is_empty(),
-        sync_ready,
-    }
-}
-
 // =========================================================================
 // DPAPI Storage (`servers.dpapi`, atomic tmp + rename)
 // =========================================================================

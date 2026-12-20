@@ -370,16 +370,6 @@ pub fn password_recovery_needs_verification(
     restoring || key_mismatch || key_fingerprint(enc_key) != previous_fp
 }
 
-/// Exact port of Android `PasswordRecovery.needsPull`.
-pub fn password_recovery_needs_pull(
-    remote_rev: i64,
-    local_rev: i64,
-    encrypted: bool,
-    verify: bool,
-) -> bool {
-    remote_rev > local_rev || (encrypted && verify)
-}
-
 /// Exact port of Android `PasswordRecovery.hasData`.
 /// A device missing the server revision must have actual local data to recover automatically.
 pub fn section_has_local_data(section: &str, data: &Value) -> bool {
@@ -1507,20 +1497,14 @@ pub fn build_secrets_payload_full(
     Value::Object(root)
 }
 
+#[cfg(test)]
 pub fn build_secrets_payload(
     state: &DesktopState,
     prev_raw: Option<&Value>,
     debrid_keys: &HashMap<DebridServiceType, String>,
     dirty_debrid_services: &HashMap<String, u64>,
 ) -> Value {
-    build_secrets_payload_full(
-        state,
-        prev_raw,
-        debrid_keys,
-        dirty_debrid_services,
-        &[],
-        &HashMap::new(),
-    )
+    build_secrets_payload_full(state, prev_raw, debrid_keys, dirty_debrid_services, &[], &HashMap::new())
 }
 
 pub fn build_section_payload_with_secrets(
@@ -1553,23 +1537,14 @@ pub fn build_section_payload_with_secrets(
     }
 }
 
-pub fn build_section_payload_with_debrid(
-    section: &str,
-    state: &DesktopState,
-    meta: &SyncMeta,
-    debrid_keys: &HashMap<DebridServiceType, String>,
-    now: u64,
-) -> Option<Value> {
-    build_section_payload_with_secrets(section, state, meta, debrid_keys, &[], now)
-}
-
+#[cfg(test)]
 pub fn build_section_payload(
     section: &str,
     state: &DesktopState,
     meta: &SyncMeta,
     now: u64,
 ) -> Option<Value> {
-    build_section_payload_with_debrid(section, state, meta, &HashMap::new(), now)
+    build_section_payload_with_secrets(section, state, meta, &HashMap::new(), &[], now)
 }
 
 // =========================================================================

@@ -410,6 +410,7 @@ pub fn is_uncached_or_queued(status: &str, progress_percent: Option<u8>) -> bool
     QUEUED_STATUS_KEYWORDS.iter().any(|kw| norm.contains(kw))
 }
 
+#[cfg(test)]
 pub fn partition_cloud_items(
     items: Vec<DebridCloudItem>,
 ) -> (Vec<DebridCloudItem>, Vec<DebridCloudItem>) {

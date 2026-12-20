@@ -176,13 +176,6 @@ fn normalize_stremio_addon_url(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct StremioMappedData {
-    pub addon_urls: Vec<String>,
-    pub favorites: Vec<FavoriteItem>,
-    pub progress: Vec<WatchProgressItem>,
-}
-
 /// Pure mapper matching Android `CloudSyncManager.syncFromStremio` for `libraryItem` rows.
 pub fn parse_stremio_library_items(
     root: &Value,

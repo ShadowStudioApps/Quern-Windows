@@ -566,14 +566,6 @@ pub(crate) async fn refresh_access_token_at(
     Ok(updated)
 }
 
-pub(crate) async fn refresh_access_token(
-    client: &Client,
-    config_dir: &PathBuf,
-    session: &StoredAccountSession,
-) -> Result<StoredAccountSession, RefreshError> {
-    refresh_access_token_at(SUPABASE_URL, client, config_dir, session).await
-}
-
 #[cfg(all(test, windows))]
 mod dpapi_session_tests {
     use super::*;
