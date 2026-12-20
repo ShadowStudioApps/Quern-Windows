@@ -549,6 +549,164 @@ fn parse_tmdb_media_item(obj: &Value, media_type: &str) -> Option<MediaItem> {
     })
 }
 
+pub fn has_effective_key(config_dir: &PathBuf) -> bool {
+    resolve_effective_key_and_lang(config_dir).is_some()
+}
+
+/// Instant multi-search against TMDB (uses effective key: user > synced > built-in, Rust-only).
+pub async fn search_tmdb_multi(
+    client: &Client,
+    config_dir: &PathBuf,
+    query: &str,
+) -> Result<Vec<MediaItem>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some((api_key, language)) = resolve_effective_key_and_lang(config_dir) else {
+        return Ok(Vec::new());
+    };
+    let path = format!(
+        "/search/multi?query={}&include_adult=false&page=1",
+        urlencoding::encode(q)
+    );
+    let json = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tmdb_get_json(client, &path, &api_key, &language),
+    )
+    .await
+    .map_err(|_| "TMDB search timeout".to_string())??;
+    let items: Vec<MediaItem> = json["results"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    let mt = v["media_type"].as_str()?;
+                    let mapped = match mt {
+                        "movie" => "movie",
+                        "tv" => "series",
+                        _ => return None,
+                    };
+                    parse_tmdb_media_item(v, mapped)
+                })
+                .take(16)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TmdbDiscoverPageResult {
+    pub items: Vec<MediaItem>,
+    pub raw_count: usize,
+    pub last_page: bool,
+}
+
+struct DiscoverCacheEntry {
+    expires_at: std::time::Instant,
+    result: TmdbDiscoverPageResult,
+}
+
+static DISCOVER_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, DiscoverCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+fn discover_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, DiscoverCacheEntry>> {
+    DISCOVER_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Fetches a `/discover/movie` or `/discover/tv` page with `with_original_language`,
+/// optional genre IDs, optional inclusive year range, and a 30-minute in-memory cache.
+pub async fn fetch_discover_page(
+    client: &Client,
+    config_dir: &PathBuf,
+    raw_type: &str,
+    original_language: &str,
+    genre_ids: &[i32],
+    year_from: Option<i32>,
+    year_to: Option<i32>,
+    page: u32,
+) -> Result<TmdbDiscoverPageResult, String> {
+    let lang_code = original_language.trim().to_ascii_lowercase();
+    if lang_code.is_empty() || page == 0 || page > 500 {
+        return Err("Invalid TMDB discover parameters".to_string());
+    }
+    let (api_key, ui_lang) =
+        resolve_effective_key_and_lang(config_dir).ok_or_else(|| "TMDB key not configured".to_string())?;
+    let is_movie = raw_type.eq_ignore_ascii_case("movie");
+    let mut path = format!(
+        "{}?with_original_language={}&sort_by=popularity.desc&page={page}",
+        if is_movie { "/discover/movie" } else { "/discover/tv" },
+        urlencoding::encode(&lang_code),
+    );
+    if !genre_ids.is_empty() {
+        let g = genre_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        path.push_str(&format!("&with_genres={g}"));
+    }
+    let date_field = if is_movie {
+        "primary_release_date"
+    } else {
+        "first_air_date"
+    };
+    if let Some(y_from) = year_from {
+        path.push_str(&format!("&{date_field}.gte={y_from}-01-01"));
+    }
+    if let Some(y_to) = year_to {
+        path.push_str(&format!("&{date_field}.lte={y_to}-12-31"));
+    }
+
+    let cache_key = format!("{ui_lang}:{path}");
+    if let Ok(guard) = discover_cache().lock() {
+        if let Some(entry) = guard.get(&cache_key) {
+            if entry.expires_at > std::time::Instant::now() {
+                return Ok(entry.result.clone());
+            }
+        }
+    }
+
+    let json = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        tmdb_get_json(client, &path, &api_key, &ui_lang),
+    )
+    .await
+    .map_err(|_| "TMDB discover timeout".to_string())??;
+
+    let rows = json["results"]
+        .as_array()
+        .ok_or_else(|| "Invalid TMDB discover response".to_string())?;
+    let raw_count = rows.len();
+    let kind = if is_movie { "movie" } else { "series" };
+    let items: Vec<MediaItem> = rows
+        .iter()
+        .filter_map(|v| parse_tmdb_media_item(v, kind))
+        .collect();
+    let total_pages = json["total_pages"].as_u64().unwrap_or(500).min(500) as u32;
+    let result = TmdbDiscoverPageResult {
+        items,
+        raw_count,
+        last_page: page >= total_pages || raw_count == 0,
+    };
+    if let Ok(mut guard) = discover_cache().lock() {
+        if guard.len() >= 120 {
+            guard.clear();
+        }
+        guard.insert(
+            cache_key,
+            DiscoverCacheEntry {
+                expires_at: std::time::Instant::now() + std::time::Duration::from_secs(30 * 60),
+                result: result.clone(),
+            },
+        );
+    }
+    Ok(result)
+}
+
 /// Fetches a single TMDB Home row by key. Uses ONLY a user-configured TMDB key.
 pub async fn fetch_home_row(
     client: &Client,

@@ -1198,6 +1198,101 @@ pub async fn fetch_all_server_catalog_rows(config_dir: &PathBuf) -> Vec<CatalogR
     join_all(futs).await.into_iter().flatten().collect()
 }
 
+pub fn list_searchable_servers(config_dir: &PathBuf) -> Vec<(String, String)> {
+    load_all_servers(config_dir)
+        .into_iter()
+        .filter(|s| {
+            s.enabled
+                && !s.token.trim().is_empty()
+                && matches!(
+                    s.server_type,
+                    MediaServerType::Jellyfin | MediaServerType::Emby | MediaServerType::Plex
+                )
+        })
+        .map(|s| (s.id, s.name))
+        .collect()
+}
+
+pub async fn search_single_server(
+    config_dir: &PathBuf,
+    server_id: &str,
+    query: &str,
+) -> Result<Vec<MediaItem>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let srv = load_all_servers(config_dir)
+        .into_iter()
+        .find(|s| s.id == server_id && s.enabled)
+        .ok_or_else(|| "Server not found".to_string())?;
+    if !matches!(
+        srv.server_type,
+        MediaServerType::Jellyfin | MediaServerType::Emby | MediaServerType::Plex
+    ) {
+        return Ok(Vec::new());
+    }
+    let base = srv.base_url.trim().trim_end_matches('/');
+    let client = client_for_origin(base).map_err(|_| "Invalid server origin".to_string())?;
+    let tok = srv.token.trim();
+    if tok.is_empty() {
+        return Err("Server token missing".to_string());
+    }
+    let enc = urlencoding::encode(q).into_owned();
+    let fut = async {
+        match srv.server_type {
+            MediaServerType::Jellyfin | MediaServerType::Emby => {
+                let uid = if srv.user_id.trim().is_empty() {
+                    fetch_jellyfin_first_user_id(&client, base, tok)
+                        .await
+                        .ok_or_else(|| "Server user lookup failed".to_string())?
+                } else {
+                    srv.user_id.clone()
+                };
+                let url = format!(
+                    "{base}/Users/{uid}/Items?SearchTerm={enc}&IncludeItemTypes=Movie,Series&Recursive=true&Limit=20&Fields=Overview,ProviderIds"
+                );
+                let resp = client
+                    .get(&url)
+                    .header("X-Emby-Token", tok)
+                    .send()
+                    .await
+                    .map_err(|e| scrub_secret(&format!("Server search failed: {e}"), tok))?;
+                if !resp.status().is_success() {
+                    return Err(format!("HTTP {}", resp.status().as_u16()));
+                }
+                let v = resp
+                    .json::<Value>()
+                    .await
+                    .map_err(|e| scrub_secret(&format!("Server JSON error: {e}"), tok))?;
+                Ok(parse_jellyfin_items_json(&v, &srv.id))
+            }
+            MediaServerType::Plex => {
+                let url = format!("{base}/search?query={enc}");
+                let resp = client
+                    .get(&url)
+                    .header("X-Plex-Token", tok)
+                    .header("Accept", "application/json")
+                    .send()
+                    .await
+                    .map_err(|e| scrub_secret(&format!("Server search failed: {e}"), tok))?;
+                if !resp.status().is_success() {
+                    return Err(format!("HTTP {}", resp.status().as_u16()));
+                }
+                let v = resp
+                    .json::<Value>()
+                    .await
+                    .map_err(|e| scrub_secret(&format!("Server JSON error: {e}"), tok))?;
+                Ok(parse_plex_metadata_array(&v, &srv.id))
+            }
+            MediaServerType::WebDav => Ok(Vec::new()),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), fut)
+        .await
+        .map_err(|_| "Server search timeout".to_string())?
+}
+
 pub async fn search_all_servers(config_dir: &PathBuf, query: &str) -> Vec<MediaItem> {
     let q = query.trim();
     if q.is_empty() {

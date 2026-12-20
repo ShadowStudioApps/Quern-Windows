@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bookmark, Home, Settings } from "lucide-react";
+import { Bookmark, Compass, Home, Settings } from "lucide-react";
 import { QuernStrings } from "../i18n/strings";
 import { AppTab, NavigationStyle, UserProfile } from "../model/state";
 import { ProfileAvatarCircle } from "./ProfileAvatar";
@@ -60,6 +60,8 @@ export function NavRail({
     switch (id) {
       case "home":
         return <Home size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
+      case "discover":
+        return <Compass size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
       case "search":
         return <SearchPlayIcon size={size} active={active} />;
       case "library":
@@ -71,6 +73,7 @@ export function NavRail({
 
   const items: [AppTab, string][] = [
     ["home", strings.navHome],
+    ["discover", strings.navDiscover],
     ["search", strings.navSearch],
     ["library", strings.navLibrary],
     ["settings", strings.navSettings],

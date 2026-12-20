@@ -994,6 +994,85 @@ export async function cancelSeekPreview(): Promise<void> {
   }
 }
 
+export interface SearchSourceEntry {
+  id: string;
+  name: string;
+}
+
+export interface SearchSourcesList {
+  addons: SearchSourceEntry[];
+  servers: SearchSourceEntry[];
+  hasTmdbKey: boolean;
+}
+
+export interface DiscoverPageResult {
+  items: MediaItem[];
+  rawCount: number;
+  lastPage: boolean;
+}
+
+export async function discoverFetchAddonPage(params: {
+  addonId: string;
+  rawType: string;
+  catalogId: string;
+  genre?: string | null;
+  extraParams?: Record<string, string>;
+  skip?: number | null;
+}): Promise<DiscoverPageResult> {
+  if (!isTauriRuntime()) return { items: [], rawCount: 0, lastPage: true };
+  return invoke<DiscoverPageResult>("discover_fetch_addon_page", {
+    addonId: params.addonId,
+    rawType: params.rawType,
+    catalogId: params.catalogId,
+    genre: params.genre ?? null,
+    extraParams: params.extraParams ?? {},
+    skip: params.skip ?? null,
+  });
+}
+
+export async function discoverFetchTmdbPage(params: {
+  rawType: string;
+  originalLanguage: string;
+  genreIds: number[];
+  yearFrom?: number | null;
+  yearTo?: number | null;
+  page: number;
+}): Promise<DiscoverPageResult> {
+  if (!isTauriRuntime()) return { items: [], rawCount: 0, lastPage: true };
+  return invoke<DiscoverPageResult>("discover_fetch_tmdb_page", {
+    rawType: params.rawType,
+    originalLanguage: params.originalLanguage,
+    genreIds: params.genreIds,
+    yearFrom: params.yearFrom ?? null,
+    yearTo: params.yearTo ?? null,
+    page: params.page,
+  });
+}
+
+export async function listSearchSources(): Promise<SearchSourcesList> {
+  if (!isTauriRuntime()) return { addons: [], servers: [], hasTmdbKey: false };
+  try {
+    return await invoke<SearchSourcesList>("search_list_sources");
+  } catch {
+    return { addons: [], servers: [], hasTmdbKey: false };
+  }
+}
+
+export async function searchSingleAddon(addonId: string, query: string): Promise<MediaItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<MediaItem[]>("search_single_addon", { addonId, query });
+}
+
+export async function searchSingleServer(serverId: string, query: string): Promise<MediaItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<MediaItem[]>("search_single_server", { serverId, query });
+}
+
+export async function searchTmdbTitles(query: string): Promise<MediaItem[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<MediaItem[]>("search_tmdb_titles", { query });
+}
+
 export async function fetchIntroDbSegments(params: {
   imdbId: string;
   mediaType: string;

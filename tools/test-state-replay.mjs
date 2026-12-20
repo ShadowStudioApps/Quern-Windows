@@ -1,5 +1,40 @@
 import assert from "node:assert/strict";
 import {
+  buildNewEpisodeBadgeMap,
+  collectFollowedSeriesIds,
+  findOutTodayEpisode,
+  isNewEpisodeInWindow,
+} from "../src/data/outTodayEpisodes.ts";
+import {
+  buildCatalogsByType,
+  createDiscoverSlots,
+  discoverIdentityAdd,
+  discoverYearMatches,
+  discoverYearOptions,
+  discoverYearRange,
+  drainSlotsTurnOrder,
+  emptyPageLimitForSlot,
+  loadDiscoverChoice,
+  MAX_CONSECUTIVE_EMPTY_FILTERED_PAGES,
+  MAX_CONSECUTIVE_EMPTY_YEAR_PAGES,
+  MAX_ITEMS_PER_CHOICE,
+  needsLanguageToLoad,
+  resolveInitialDiscoverSelection,
+  saveDiscoverChoice,
+  TYPE_ANIME,
+  TYPE_MOVIES,
+} from "../src/data/discoverPolicy.ts";
+import {
+  MAX_CACHED_QUERIES,
+  normalizeArabic,
+  normalizedArabicFallbackQuery,
+  rankAndMergeSearchItems,
+  SearchQueryCache,
+  SearchSessionState,
+  shouldQueryAddons,
+  shouldShowSearchNoResults,
+} from "../src/data/searchSession.ts";
+import {
   closeOnEpisodeSwitchFailure,
   EpisodeChoiceGate,
   EXIT_CONFIRM_WINDOW_MS,
@@ -1012,3 +1047,274 @@ console.log("playerPolicy Part B tests passed (1/1)");
   assert.equal(closeOnEpisodeSwitchFailure("ENDED"), true);
 }
 console.log("playerEpisodes Part C tests passed (1/1)");
+
+// =========================================================================
+// Batch 4 Part A: Instant search session coordinator & Arabic normalization
+// =========================================================================
+{
+  // Arabic normalization & fallback query
+  assert.equal(normalizeArabic("أَحْمَد الإسكندرية"), "احمد الاسكندريه");
+  assert.equal(normalizeArabic("مُحَمَّد عيسى"), "محمد عيسي");
+  assert.equal(normalizedArabicFallbackQuery("Inception"), null);
+  assert.equal(normalizedArabicFallbackQuery("احمد"), null);
+  assert.equal(normalizedArabicFallbackQuery("أحمد"), "احمد");
+
+  // shouldQueryAddons gating
+  assert.equal(shouldQueryAddons("a", true), false);
+  assert.equal(shouldQueryAddons("a", false), true);
+  assert.equal(shouldQueryAddons("ab", true), true);
+
+  // Ranking: prefix -> word-prefix -> rest (Arabic normalized)
+  const ranked = rankAndMergeSearchItems(
+    [],
+    [
+      { id: "1", mediaType: "movie", title: "The Dark Knight" },
+      { id: "2", mediaType: "movie", title: "My Darkness" },
+      { id: "3", mediaType: "movie", title: "Dark City" },
+    ],
+    "dark",
+    false
+  );
+  assert.deepEqual(
+    ranked.map((r) => r.id),
+    ["3", "1", "2"]
+  );
+
+  // Ticket cancellation, no "No results" before completion, cache only on full success
+  const s = new SearchSessionState("p1|a1");
+  const t1 = s.beginQuery("dem");
+  assert.equal(shouldShowSearchNoResults(s.snapshot()), false);
+  const t2 = s.beginQuery("demo");
+  // Stale t1 finish is ignored
+  assert.equal(
+    s.finishQuery({
+      ticket: t1.ticket,
+      contextKey: t1.contextKey,
+      trimmed: "dem",
+      items: [{ id: "old", mediaType: "movie", title: "Old" }],
+      anySourceSucceeded: true,
+      anySourceFailed: false,
+    }),
+    false
+  );
+  // Partial failure succeeds visually but is NOT cached
+  assert.equal(
+    s.finishQuery({
+      ticket: t2.ticket,
+      contextKey: t2.contextKey,
+      trimmed: "demo",
+      items: [{ id: "new", mediaType: "movie", title: "Demo Show" }],
+      anySourceSucceeded: true,
+      anySourceFailed: true,
+    }),
+    true
+  );
+  assert.equal(s.hasCached("demo"), false, "partial failure must never be cached");
+  // Full success IS cached; cleared on context change
+  const t3 = s.beginQuery("demo2");
+  s.finishQuery({
+    ticket: t3.ticket,
+    contextKey: t3.contextKey,
+    trimmed: "demo2",
+    items: [],
+    anySourceSucceeded: true,
+    anySourceFailed: false,
+  });
+  assert.equal(shouldShowSearchNoResults(s.snapshot()), true);
+  assert.equal(s.hasCached("demo2"), true);
+  s.onContextChanged("p2|a1");
+  assert.equal(s.hasCached("demo2"), false, "cache must clear on profile/account/addon change");
+
+  // LRU cache cap = 20
+  const lru = new SearchQueryCache(MAX_CACHED_QUERIES);
+  for (let i = 0; i < 25; i++) lru.set(`q${i}`, []);
+  assert.equal(lru.size, 20);
+  assert.equal(lru.get("q0"), null);
+  assert.notEqual(lru.get("q24"), null);
+}
+console.log("searchSession Part A tests passed (1/1)");
+
+// =========================================================================
+// Batch 4 Part B: Discover tab policy, Year/Language, paging, TMDB gating
+// =========================================================================
+{
+  // TMDB gating: zero usable addon catalogs -> EMPTY map (no TMDB-only Discover!)
+  assert.deepEqual(buildCatalogsByType([], true), {});
+
+  // Usable addon + TMDB gating
+  const addonA = {
+    id: "a1",
+    name: "Demo Addon",
+    manifestUrl: "https://a1.example.invalid/manifest.json",
+    enabled: true,
+    priority: 0,
+    catalogs: [
+      {
+        id: "pop",
+        mediaType: "movie",
+        name: "Popular",
+        extra: [
+          { name: "genre", isRequired: false, options: ["Drama", "Anime"] },
+          { name: "skip", isRequired: false },
+        ],
+      },
+    ],
+  };
+  const byType = buildCatalogsByType([addonA], true);
+  assert.ok(TYPE_MOVIES in byType && TYPE_ANIME in byType);
+  assert.equal(needsLanguageToLoad(byType, { typeKey: TYPE_MOVIES, selectedAddonKey: null, selectedGenre: null, selectedLanguage: null, selectedYear: null }), false);
+  // TMDB-only type requires language
+  assert.equal(
+    needsLanguageToLoad(
+      { movie: byType.movie.filter((e) => e.isTmdb) },
+      { typeKey: "movie", selectedAddonKey: null, selectedGenre: null, selectedLanguage: null, selectedYear: null }
+    ),
+    true
+  );
+
+  // Year buckets & matching
+  const yOpts = discoverYearOptions(2026);
+  assert.ok(yOpts.includes("2026") && yOpts.includes("2020") && yOpts.includes("2010s") && yOpts.includes("1980s") && yOpts.includes("before_1980"));
+  assert.deepEqual(discoverYearRange("2010s"), [2010, 2019]);
+  assert.deepEqual(discoverYearRange("before_1980"), [null, 1979]);
+  assert.equal(discoverYearMatches({ id: "1", mediaType: "movie", title: "X", year: "2015" }, "2010s"), true);
+  assert.equal(discoverYearMatches({ id: "2", mediaType: "movie", title: "Y", year: "1975" }, "before_1980"), true);
+  assert.equal(discoverYearMatches({ id: "3", mediaType: "movie", title: "Z", year: "2022" }, "2010s"), false);
+
+  // Cross-ID & title+year dedupe
+  const seen = new Set();
+  assert.equal(discoverIdentityAdd({ id: "tt0000001", mediaType: "movie", title: "Demo Film", year: "2024", imdbId: "tt0000001" }, seen), true);
+  assert.equal(discoverIdentityAdd({ id: "tmdb:movie:99", mediaType: "movie", title: "Demo Film", year: "2024", imdbId: "tt0000001" }, seen), false, "same imdbId deduped");
+  assert.equal(discoverIdentityAdd({ id: "alt:2", mediaType: "movie", title: "Demo Film!", year: "2024" }, seen), false, "same title+year deduped");
+
+  // Turn-order interleaving & cap = 600 & empty-page limits (3 vs 6 for addon year)
+  const slots = createDiscoverSlots(byType.movie);
+  slots[0].buffer = [
+    { id: "a", mediaType: "movie", title: "A" },
+    { id: "b", mediaType: "movie", title: "B" },
+    { id: "c", mediaType: "movie", title: "C" },
+    { id: "d", mediaType: "movie", title: "D" },
+    { id: "e", mediaType: "movie", title: "E" },
+  ];
+  slots[1].buffer = [
+    { id: "x", mediaType: "movie", title: "X" },
+    { id: "y", mediaType: "movie", title: "Y" },
+  ];
+  const drained = drainSlotsTurnOrder(slots, 0, 10, 0, 2);
+  assert.deepEqual(drained.items.map((i) => i.id), ["a", "b", "x", "y", "c", "d", "e"]);
+  const capped = drainSlotsTurnOrder(slots, 0, 10, MAX_ITEMS_PER_CHOICE - 1, 2);
+  assert.equal(capped.items.length, 0);
+  assert.equal(emptyPageLimitForSlot(byType.movie[0], "2024"), MAX_CONSECUTIVE_EMPTY_YEAR_PAGES);
+  assert.equal(emptyPageLimitForSlot(byType.movie[0], null), MAX_CONSECUTIVE_EMPTY_FILTERED_PAGES);
+  assert.equal(emptyPageLimitForSlot(byType.movie.find((e) => e.isTmdb), "2024"), MAX_CONSECUTIVE_EMPTY_FILTERED_PAGES);
+
+  // Per-profile choice persistence & legacy migration
+  const fakeMap = new Map();
+  const fakeStore = { getItem: (k) => fakeMap.get(k) ?? null, setItem: (k, v) => fakeMap.set(k, v) };
+  saveDiscoverChoice("p1", { typeKey: TYPE_MOVIES, addonKey: "removed_addon", genre: "Drama", year: "2024", catalogKey: "old" }, fakeStore);
+  const loadedChoice = loadDiscoverChoice("p1", fakeStore);
+  const resolvedSel = resolveInitialDiscoverSelection(byType, loadedChoice, 2026, "en");
+  assert.equal(resolvedSel?.selectedAddonKey, null, "removed addon resets to All");
+  assert.equal(resolvedSel?.selectedGenre, "Drama");
+  assert.equal(resolvedSel?.selectedYear, "2024");
+  assert.equal(loadDiscoverChoice("p2", fakeStore), null, "choices stay isolated per profile");
+}
+console.log("discoverPolicy Part B tests passed (1/1)");
+
+// =========================================================================
+// Batch 4 Part C: OutTodayEpisodes / New-episode badges
+// =========================================================================
+{
+  const today = "2026-12-20";
+  const watched = new Set(["tt0000001:1:1"]);
+  // Air date inside [today - 7d, today] & strictly after furthest -> TRUE
+  assert.equal(
+    isNewEpisodeInWindow({
+      episodeId: "tt0000001:1:2",
+      season: 1,
+      episode: 2,
+      airDate: "2026-12-18",
+      watchedEpisodeIds: watched,
+      todayIso: today,
+      furthestReached: [1, 1],
+    }),
+    true
+  );
+  // 8 days old -> EXPIRED
+  assert.equal(
+    isNewEpisodeInWindow({
+      episodeId: "tt0000001:1:2",
+      season: 1,
+      episode: 2,
+      airDate: "2026-12-12",
+      watchedEpisodeIds: watched,
+      todayIso: today,
+      furthestReached: [1, 1],
+    }),
+    false
+  );
+  // Future air date -> NEVER counts
+  assert.equal(
+    isNewEpisodeInWindow({
+      episodeId: "tt0000001:1:3",
+      season: 1,
+      episode: 3,
+      airDate: "2026-12-25",
+      watchedEpisodeIds: watched,
+      todayIso: today,
+      furthestReached: [1, 1],
+    }),
+    false
+  );
+  // At or before furthest reached -> NEVER counts
+  assert.equal(
+    isNewEpisodeInWindow({
+      episodeId: "tt0000001:1:2",
+      season: 1,
+      episode: 2,
+      airDate: "2026-12-20",
+      watchedEpisodeIds: new Set(),
+      todayIso: today,
+      furthestReached: [1, 2],
+    }),
+    false
+  );
+  // Badge map & followed cap
+  const entry = findOutTodayEpisode({
+    seriesId: "tt0000001",
+    seriesTitle: "Demo Show",
+    posterUrl: null,
+    backdropUrl: null,
+    episodes: [
+      { id: "tt0000001:1:1", season: 1, episode: 1, title: "Pilot", airDate: "2026-12-01" },
+      { id: "tt0000001:1:2", season: 1, episode: 2, title: "Ep 2", airDate: "2026-12-19" },
+    ],
+    watchedEpisodeIds: watched,
+    todayIso: today,
+    furthestReached: [1, 1],
+  });
+  assert.equal(entry?.episodeCode, "S1 E2");
+  const badges = buildNewEpisodeBadgeMap({
+    progressRows: [
+      {
+        profileId: "main",
+        contentId: "tt0000001:1:1",
+        mediaType: "series",
+        title: "Demo Show",
+        posterUrl: null,
+        backdropUrl: null,
+        positionMs: 1000,
+        durationMs: 1000,
+        episodeId: "tt0000001:1:1",
+        episodeLabel: "S1E1",
+        updatedAt: Date.now(),
+      },
+    ],
+    outTodayEntries: entry ? [entry] : [],
+    watchedEpisodeIds: watched,
+    todayIso: today,
+  });
+  assert.equal(badges.get("tt0000001"), "S1 E2");
+  assert.ok(collectFollowedSeriesIds({ progressRows: [] }).length === 0);
+}
+console.log("outTodayEpisodes Part C tests passed (1/1)");

@@ -4,6 +4,17 @@ import { Bookmark, Search } from "lucide-react";
 import { CollectionFolderModal } from "./components/CollectionFolderModal";
 import { DetailView } from "./components/DetailView";
 import { FullscreenButton } from "./components/FullscreenButton";
+import {
+  buildNewEpisodeBadgeMap,
+  collectFollowedSeriesIds,
+  computeFurthestBySeries,
+  findOutTodayEpisode,
+  OUT_TODAY_CACHE_TTL_MS,
+  OUT_TODAY_MAX_CONCURRENT,
+  OutTodayEntry,
+  todayIsoUtc,
+} from "./data/outTodayEpisodes";
+import { DiscoverView } from "./components/DiscoverView";
 import { HomeView, PosterCard } from "./components/HomeView";
 import { NavRail } from "./components/NavRail";
 import { SingleProfileLaunchPinGate } from "./components/PinKeypadModal";
@@ -88,11 +99,22 @@ import {
   recordLocalMetric,
   recordProgressDeletions,
   saveCrashRecovery,
+  listSearchSources,
   saveDesktopState,
-  searchAllAddons,
+  searchSingleAddon,
+  searchSingleServer,
+  searchTmdbTitles,
   serversList,
   WebDavEntry,
 } from "./data/storage";
+import {
+  INSTANT_DEBOUNCE_MS,
+  normalizedArabicFallbackQuery,
+  rankAndMergeSearchItems,
+  SearchSessionState,
+  shouldQueryAddons,
+  shouldShowSearchNoResults,
+} from "./data/searchSession";
 import { applyThemeCssVars } from "./data/themes";
 import { STRINGS } from "./i18n/strings";
 import {
@@ -170,6 +192,10 @@ export function App() {
   const [openCollectionFolder, setOpenCollectionFolder] = useState<CollectionFolder | null>(null);
   const [loadingHome, setLoadingHome] = useState(false);
   const homeLoadGenRef = useRef(0);
+  const [newEpisodeBadges, setNewEpisodeBadges] = useState<Map<string, string>>(new Map());
+  const outTodayCacheRef = useRef<Map<string, { fetchedAt: number; entry: OutTodayEntry | null }>>(
+    new Map()
+  );
   const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(null);
   const detailsBackStackRef = useRef<MediaItem[]>([]);
   const [playback, setPlayback] = useState<ActivePlayback | null>(null);
@@ -177,7 +203,13 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<MediaItem[]>([]);
   const [searching, setSearching] = useState(false);
-  const [searchRan, setSearchRan] = useState(false);
+  const [searchCompletedQuery, setSearchCompletedQuery] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState(false);
+  const searchSessionRef = useRef<SearchSessionState<MediaItem>>(new SearchSessionState("main"));
+  const searchTimerRef = useRef<number | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+  const scrollByTabRef = useRef<Record<string, number>>({});
+  const focusedCardKeyByTabRef = useRef<Record<string, string>>({});
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const isTauriEnv = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -628,6 +660,95 @@ export function App() {
     [profileProgress, activeProfile.id]
   );
 
+  // Check followed series for newly released episodes (7-day window, 12h cache, display-only, zero DB/sync writes)
+  useEffect(() => {
+    if (!loaded || safeMode.safeModeActive || profileProgress.length === 0) {
+      setNewEpisodeBadges(new Map());
+      return;
+    }
+    const followed = collectFollowedSeriesIds({
+      progressRows: profileProgress,
+      nowMs: Date.now(),
+    });
+    if (followed.length === 0) {
+      setNewEpisodeBadges(new Map());
+      return;
+    }
+    const watchedIds = new Set<string>();
+    for (const p of profileProgress) {
+      if (p.durationMs > 0 && p.positionMs / p.durationMs >= 0.92) {
+        if (p.episodeId) watchedIds.add(p.episodeId);
+        watchedIds.add(p.contentId);
+      }
+    }
+    const furthestMap = computeFurthestBySeries(profileProgress);
+    const todayIso = todayIsoUtc();
+    let cancelled = false;
+    const now = Date.now();
+
+    void (async () => {
+      const entries: OutTodayEntry[] = [];
+      const toFetch: string[] = [];
+      for (const sid of followed) {
+        const cached = outTodayCacheRef.current.get(sid);
+        if (cached && now - cached.fetchedAt <= OUT_TODAY_CACHE_TTL_MS) {
+          if (cached.entry) entries.push(cached.entry);
+        } else {
+          toFetch.push(sid);
+        }
+      }
+      if (entries.length > 0 && !cancelled) {
+        setNewEpisodeBadges(
+          buildNewEpisodeBadgeMap({
+            progressRows: profileProgress,
+            outTodayEntries: entries,
+            watchedEpisodeIds: watchedIds,
+            todayIso,
+          })
+        );
+      }
+      // Fetch in bounded waves of 4
+      for (let i = 0; i < toFetch.length && !cancelled; i += OUT_TODAY_MAX_CONCURRENT) {
+        const batch = toFetch.slice(i, i + OUT_TODAY_MAX_CONCURRENT);
+        await Promise.allSettled(
+          batch.map(async (sid) => {
+            try {
+              const detail = await getMediaDetail("series", sid);
+              const entry = findOutTodayEpisode({
+                seriesId: sid,
+                seriesTitle: detail.title,
+                posterUrl: detail.posterUrl,
+                backdropUrl: detail.backdropUrl,
+                episodes: detail.episodes,
+                watchedEpisodeIds: watchedIds,
+                todayIso,
+                furthestReached: furthestMap.get(sid) ?? null,
+              });
+              outTodayCacheRef.current.set(sid, { fetchedAt: Date.now(), entry });
+              if (entry) entries.push(entry);
+            } catch {
+              outTodayCacheRef.current.set(sid, { fetchedAt: Date.now(), entry: null });
+            }
+          })
+        );
+      }
+      if (!cancelled) {
+        setNewEpisodeBadges(
+          buildNewEpisodeBadgeMap({
+            progressRows: profileProgress,
+            outTodayEntries: entries,
+            watchedEpisodeIds: watchedIds,
+            todayIso,
+          })
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loaded, safeMode.safeModeActive, activeProfile.id, profileProgress]);
+
   const playDirectDavItem = useCallback(
     async (itemId: string, title: string) => {
       try {
@@ -885,19 +1006,196 @@ export function App() {
     [activeProfile.id, updateState]
   );
 
-  const runSearch = async () => {
-    if (!searchQuery.trim()) return;
-    setSearching(true);
-    setSearchRan(true);
-    try {
-      const items = await searchAllAddons(searchQuery.trim());
-      setSearchResults(items);
-    } catch {
+  // Clear search cache whenever profile, addons, servers, or account changes
+  const searchContextKey = `${activeProfile.id}|${account.userId}|${state.addons
+    .filter((a) => a.enabled)
+    .map((a) => a.manifestUrl)
+    .join(",")}`;
+  useEffect(() => {
+    const changed = searchSessionRef.current.onContextChanged(searchContextKey);
+    if (changed) {
       setSearchResults([]);
-    } finally {
       setSearching(false);
+      setSearchCompletedQuery(null);
+      setSearchError(false);
     }
+  }, [searchContextKey]);
+
+  const executeStreamingSearch = useCallback(
+    async (rawQuery: string, forceRefresh = false) => {
+      const session = searchSessionRef.current;
+      const begin = session.beginQuery(rawQuery, forceRefresh);
+      if (begin.cached) {
+        const snap = session.snapshot();
+        setSearchResults(snap.results);
+        setSearching(snap.isSearching);
+        setSearchCompletedQuery(snap.completedQuery);
+        setSearchError(snap.searchError);
+        return;
+      }
+
+      setSearching(true);
+      setSearchError(false);
+      const sources = await listSearchSources();
+      if (!session.isTicketValid(begin.ticket, begin.contextKey)) return;
+
+      const hasServersOrTmdb = sources.servers.length > 0 || sources.hasTmdbKey;
+      const includeAddons = shouldQueryAddons(begin.trimmed, hasServersOrTmdb);
+      const fallbackAr = normalizedArabicFallbackQuery(begin.trimmed);
+      const queriesToTry = fallbackAr ? [begin.trimmed, fallbackAr] : [begin.trimmed];
+
+      let accumulated: MediaItem[] = [];
+      let anySucceeded = false;
+      let anyFailed = false;
+      let hasPublished = false;
+
+      const publish = (incoming: MediaItem[]) => {
+        if (incoming.length === 0) return;
+        if (!session.isTicketValid(begin.ticket, begin.contextKey)) return;
+        accumulated = rankAndMergeSearchItems(
+          accumulated,
+          incoming,
+          begin.trimmed,
+          hasPublished && session.gridHasFocus
+        );
+        hasPublished = true;
+        setSearchResults(accumulated);
+        setSearchError(false);
+      };
+
+      const tasks: Promise<void>[] = [];
+
+      for (const srv of sources.servers) {
+        tasks.push(
+          (async () => {
+            let ok = false;
+            for (const q of queriesToTry) {
+              try {
+                const items = await searchSingleServer(srv.id, q);
+                ok = true;
+                publish(items);
+              } catch {
+                // continue to fallback query if any
+              }
+            }
+            if (ok) anySucceeded = true;
+            else anyFailed = true;
+          })()
+        );
+      }
+
+      if (sources.hasTmdbKey) {
+        tasks.push(
+          (async () => {
+            let ok = false;
+            for (const q of queriesToTry) {
+              try {
+                const items = await searchTmdbTitles(q);
+                ok = true;
+                publish(items);
+              } catch {
+                // continue
+              }
+            }
+            if (ok) anySucceeded = true;
+            else anyFailed = true;
+          })()
+        );
+      }
+
+      if (includeAddons) {
+        for (const addon of sources.addons) {
+          tasks.push(
+            (async () => {
+              let ok = false;
+              for (const q of queriesToTry) {
+                try {
+                  const items = await searchSingleAddon(addon.id, q);
+                  ok = true;
+                  publish(items);
+                } catch {
+                  // continue
+                }
+              }
+              if (ok) anySucceeded = true;
+              else anyFailed = true;
+            })()
+          );
+        }
+      }
+
+      await Promise.allSettled(tasks);
+      if (
+        session.finishQuery({
+          ticket: begin.ticket,
+          contextKey: begin.contextKey,
+          trimmed: begin.trimmed,
+          items: accumulated,
+          anySourceSucceeded: anySucceeded,
+          anySourceFailed: anyFailed,
+        })
+      ) {
+        const snap = session.snapshot();
+        setSearchResults(snap.results);
+        setSearching(snap.isSearching);
+        setSearchCompletedQuery(snap.completedQuery);
+        setSearchError(snap.searchError);
+      }
+    },
+    []
+  );
+
+  // Instant search with 250 ms debounce from the 1st character
+  useEffect(() => {
+    if (searchTimerRef.current) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    if (!searchQuery.trim()) {
+      searchSessionRef.current.updateQuery("");
+      setSearchResults([]);
+      setSearching(false);
+      setSearchCompletedQuery(null);
+      setSearchError(false);
+      return;
+    }
+    if (tab !== "search") return;
+    searchTimerRef.current = window.setTimeout(() => {
+      void executeStreamingSearch(searchQuery, false);
+    }, INSTANT_DEBOUNCE_MS);
+    return () => {
+      if (searchTimerRef.current) {
+        window.clearTimeout(searchTimerRef.current);
+        searchTimerRef.current = null;
+      }
+    };
+  }, [searchQuery, tab, executeStreamingSearch]);
+
+  const runSearch = async (forceRefresh = true) => {
+    if (searchTimerRef.current) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    await executeStreamingSearch(searchQuery, forceRefresh);
   };
+
+  // Restore scroll position & focused card on Search/Library when returning from Details
+  useEffect(() => {
+    if (selectedMedia) return;
+    if (tab !== "search" && tab !== "library") return;
+    const savedScroll = scrollByTabRef.current[tab] ?? 0;
+    const savedKey = focusedCardKeyByTabRef.current[tab];
+    const id = window.requestAnimationFrame(() => {
+      if (mainScrollRef.current && savedScroll > 0) {
+        mainScrollRef.current.scrollTop = savedScroll;
+      }
+      if (savedKey) {
+        const el = document.querySelector<HTMLElement>(`[data-card-key="${savedKey}"]`);
+        el?.focus({ preventScroll: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [selectedMedia, tab]);
 
   const handleRestartNormally = async () => {
     const next = await prepareNormalRestart();
@@ -1349,7 +1647,7 @@ export function App() {
             }}
           />
 
-          <main className="q-main" style={{ position: "relative", zIndex: 2 }}>
+          <main ref={mainScrollRef} className="q-main" style={{ position: "relative", zIndex: 2 }}>
             {selectedMedia ? (
               <DetailView
                 item={selectedMedia}
@@ -1460,6 +1758,7 @@ export function App() {
                 collections={state.collections}
                 homeRowOrder={state.homeRowOrder}
                 continueWatching={profileProgress}
+                newEpisodeBadges={newEpisodeBadges}
                 loading={loadingHome}
                 hasAddons={hasEnabledAddons || hasEnabledServers || catalogRows.length > 0}
                 homePrefs={state.homePrefs}
@@ -1487,6 +1786,21 @@ export function App() {
                   setTab("settings");
                 }}
               />
+            ) : tab === "discover" ? (
+              <DiscoverView
+                profileId={activeProfile.id}
+                appLanguage={state.language}
+                addons={state.addons}
+                watchedMovieIds={watchedMovieIds}
+                showRating={state.homePrefs.showPosterRatings}
+                showLabels={state.homePrefs.showPosterLabels}
+                strings={strings}
+                onSelectMedia={handleSelectMediaItem}
+                onOpenAddons={() => {
+                  setSettingsStartSection("addons");
+                  setTab("settings");
+                }}
+              />
             ) : tab === "search" ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 22, maxWidth: 1120 }}>
                 <h1 className="q-serif-title" style={{ fontSize: 30 }}>
@@ -1497,16 +1811,19 @@ export function App() {
                   <input
                     className="q-input"
                     value={searchQuery}
+                    onFocus={() => {
+                      searchSessionRef.current.gridHasFocus = false;
+                    }}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") void runSearch();
+                      if (e.key === "Enter") void runSearch(true);
                     }}
                     placeholder={strings.searchPlaceholder}
                   />
                   <button
                     className="q-btn primary"
-                    disabled={searching || (!hasEnabledAddons && !hasEnabledServers)}
-                    onClick={() => void runSearch()}
+                    disabled={!searchQuery.trim() || (!hasEnabledAddons && !hasEnabledServers)}
+                    onClick={() => void runSearch(true)}
                   >
                     {strings.searchBtn}
                   </button>
@@ -1514,22 +1831,55 @@ export function App() {
 
                 {!hasEnabledAddons && !hasEnabledServers ? (
                   <div style={{ fontSize: 13.5, color: "var(--q-text-muted)" }}>{strings.searchNeedAddons}</div>
+                ) : searchError ? (
+                  <div className="q-glass-card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                    <span style={{ fontSize: 13.5, color: "#fca5a5" }}>{strings.searchConnectionError}</span>
+                    <button className="q-btn primary" onClick={() => void runSearch(true)}>
+                      {strings.retryBtn}
+                    </button>
+                  </div>
+                ) : searchResults.length > 0 ? (
+                  <div
+                    style={{ display: "flex", flexWrap: "wrap", gap: 18 }}
+                    onFocus={() => {
+                      searchSessionRef.current.gridHasFocus = true;
+                    }}
+                  >
+                    {searchResults.map((item) => {
+                      const cKey = `${item.mediaType}_${item.id}`;
+                      return (
+                        <div
+                          key={cKey}
+                          data-card-key={cKey}
+                          tabIndex={0}
+                          onFocus={() => {
+                            searchSessionRef.current.gridHasFocus = true;
+                          }}
+                        >
+                          <PosterCard
+                            item={item}
+                            showRating={state.homePrefs.showPosterRatings}
+                            showLabels={state.homePrefs.showPosterLabels}
+                            watched={isMovieWatched(item, watchedMovieIds)}
+                            onClick={() => {
+                              scrollByTabRef.current.search = mainScrollRef.current?.scrollTop ?? 0;
+                              focusedCardKeyByTabRef.current.search = cKey;
+                              handleSelectMediaItem(item);
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
                 ) : searching ? (
                   <div style={{ fontSize: 13.5, color: "#cbd5e1" }}>{strings.loadingCatalogs}</div>
-                ) : searchResults.length > 0 ? (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
-                    {searchResults.map((item) => (
-                      <PosterCard
-                        key={`${item.mediaType}_${item.id}`}
-                        item={item}
-                        showRating={state.homePrefs.showPosterRatings}
-                        showLabels={state.homePrefs.showPosterLabels}
-                        watched={isMovieWatched(item, watchedMovieIds)}
-                        onClick={() => handleSelectMediaItem(item)}
-                      />
-                    ))}
-                  </div>
-                ) : searchRan ? (
+                ) : shouldShowSearchNoResults({
+                    query: searchQuery,
+                    results: searchResults,
+                    isSearching: searching,
+                    completedQuery: searchCompletedQuery,
+                    searchError,
+                  }) ? (
                   <div style={{ fontSize: 13.5, color: "var(--q-text-muted)" }}>{strings.searchEmpty}</div>
                 ) : null}
               </div>
@@ -1551,42 +1901,48 @@ export function App() {
                           {strings.favoritesTitle} ({profileFavorites.length})
                         </h2>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
-                          {profileFavorites.map((fav) => (
-                            <PosterCard
-                              key={`${fav.profileId}_${fav.contentId}`}
-                              item={{
-                                id: fav.contentId,
-                                mediaType: fav.mediaType,
-                                title: fav.title,
-                                posterUrl: fav.posterUrl,
-                                backdropUrl: fav.backdropUrl,
-                                logoUrl: null,
-                                year: fav.year,
-                                rating: fav.rating,
-                                description: null,
-                                genres: [],
-                              }}
-                              showRating={state.homePrefs.showPosterRatings}
-                              showLabels={state.homePrefs.showPosterLabels}
-                              watched={
-                                fav.mediaType === "movie" && watchedMovieIds.has(fav.contentId)
-                              }
-                              onClick={() =>
-                                handleSelectMediaItem({
-                                  id: fav.contentId,
-                                  mediaType: fav.mediaType,
-                                  title: fav.title,
-                                  posterUrl: fav.posterUrl,
-                                  backdropUrl: fav.backdropUrl,
-                                  logoUrl: null,
-                                  year: fav.year,
-                                  rating: fav.rating,
-                                  description: null,
-                                  genres: [],
-                                })
-                              }
-                            />
-                          ))}
+                          {profileFavorites.map((fav) => {
+                            const libKey = `lib_${fav.profileId}_${fav.contentId}`;
+                            return (
+                              <div key={libKey} data-card-key={libKey} tabIndex={0}>
+                                <PosterCard
+                                  item={{
+                                    id: fav.contentId,
+                                    mediaType: fav.mediaType,
+                                    title: fav.title,
+                                    posterUrl: fav.posterUrl,
+                                    backdropUrl: fav.backdropUrl,
+                                    logoUrl: null,
+                                    year: fav.year,
+                                    rating: fav.rating,
+                                    description: null,
+                                    genres: [],
+                                  }}
+                                  showRating={state.homePrefs.showPosterRatings}
+                                  showLabels={state.homePrefs.showPosterLabels}
+                                  watched={
+                                    fav.mediaType === "movie" && watchedMovieIds.has(fav.contentId)
+                                  }
+                                  onClick={() => {
+                                    scrollByTabRef.current.library = mainScrollRef.current?.scrollTop ?? 0;
+                                    focusedCardKeyByTabRef.current.library = libKey;
+                                    handleSelectMediaItem({
+                                      id: fav.contentId,
+                                      mediaType: fav.mediaType,
+                                      title: fav.title,
+                                      posterUrl: fav.posterUrl,
+                                      backdropUrl: fav.backdropUrl,
+                                      logoUrl: null,
+                                      year: fav.year,
+                                      rating: fav.rating,
+                                      description: null,
+                                      genres: [],
+                                    });
+                                  }}
+                                />
+                              </div>
+                            );
+                          })}
                         </div>
                       </section>
                     )}

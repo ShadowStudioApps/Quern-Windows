@@ -524,6 +524,185 @@ pub async fn fetch_home_rows(
     join_all(futs).await.into_iter().flatten().collect()
 }
 
+/// Searches a single enabled addon across its search-capable catalogs (10 s timeout, capped at `limit`).
+pub async fn search_single_addon(
+    client: &Client,
+    addon: &InstalledAddon,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MediaItem>, String> {
+    let q = query.trim();
+    if q.is_empty() || !addon.enabled || addon.unresolved {
+        return Ok(Vec::new());
+    }
+    let urls: Vec<(String, String)> = addon
+        .catalogs
+        .iter()
+        .filter(|cat| cat.extra.iter().any(|e| e.name == "search"))
+        .map(|cat| {
+            let url = format!(
+                "{}/catalog/{}/{}/search={}.json",
+                addon.base_url,
+                urlencoding::encode(&cat.media_type),
+                urlencoding::encode(&cat.id),
+                urlencoding::encode(q)
+            );
+            (url, cat.media_type.clone())
+        })
+        .collect();
+    if urls.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let futs = urls.into_iter().map(|(url, mtype)| {
+        let c = client.clone();
+        async move {
+            let resp = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                c.get(&url).send(),
+            )
+            .await
+            .map_err(|_| "Addon search timeout".to_string())?
+            .map_err(|e| format!("Addon search error: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status().as_u16()));
+            }
+            let root: Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("Addon JSON error: {e}"))?;
+            let items: Vec<MediaItem> = root["metas"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .take(limit)
+                        .filter_map(|m| parse_meta_item(m, &mtype))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok::<Vec<MediaItem>, String>(items)
+        }
+    });
+
+    let results = join_all(futs).await;
+    let mut any_ok = false;
+    let mut last_err = String::new();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for res in results {
+        match res {
+            Ok(batch) => {
+                any_ok = true;
+                for item in batch {
+                    if out.len() >= limit {
+                        break;
+                    }
+                    let key = format!("{}:{}", item.media_type, item.id);
+                    if seen.insert(key) {
+                        out.push(item);
+                    }
+                }
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    if any_ok {
+        Ok(out)
+    } else {
+        Err(if last_err.is_empty() {
+            "Addon search failed".to_string()
+        } else {
+            last_err
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPageResult {
+    pub items: Vec<MediaItem>,
+    pub raw_count: usize,
+    pub last_page: bool,
+}
+
+/// Fetches one Discover page from an addon catalog, preserving custom `raw_type` (e.g. `anime`)
+/// and enforcing an 8 s per-request timeout.
+pub async fn fetch_discover_catalog_page(
+    client: &Client,
+    addon: &InstalledAddon,
+    raw_type: &str,
+    catalog_id: &str,
+    genre: Option<&str>,
+    extra_params: &std::collections::HashMap<String, String>,
+    skip: Option<usize>,
+) -> Result<CatalogPageResult, String> {
+    if !addon.enabled || addon.unresolved {
+        return Err("Addon disabled".to_string());
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(g) = genre.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("genre={}", urlencoding::encode(g)));
+    }
+    let mut extra_keys: Vec<&String> = extra_params.keys().collect();
+    extra_keys.sort();
+    for k in extra_keys {
+        if let Some(v) = extra_params.get(k) {
+            if !v.trim().is_empty() {
+                parts.push(format!(
+                    "{}={}",
+                    urlencoding::encode(k),
+                    urlencoding::encode(v.trim())
+                ));
+            }
+        }
+    }
+    if let Some(s) = skip.filter(|&v| v > 0) {
+        parts.push(format!("skip={s}"));
+    }
+    let url = if parts.is_empty() {
+        format!(
+            "{}/catalog/{}/{}.json",
+            addon.base_url,
+            urlencoding::encode(raw_type),
+            urlencoding::encode(catalog_id)
+        )
+    } else {
+        format!(
+            "{}/catalog/{}/{}/{}.json",
+            addon.base_url,
+            urlencoding::encode(raw_type),
+            urlencoding::encode(catalog_id),
+            parts.join("&")
+        )
+    };
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        client.get(&url).send(),
+    )
+    .await
+    .map_err(|_| "Discover catalog timeout".to_string())?
+    .map_err(|e| format!("Discover catalog error: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let root: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Discover JSON error: {e}"))?;
+    let metas = root["metas"].as_array().cloned().unwrap_or_default();
+    let raw_count = metas.len();
+    let items: Vec<MediaItem> = metas
+        .iter()
+        .filter_map(|m| parse_meta_item(m, raw_type))
+        .collect();
+    let last_page = raw_count == 0;
+    Ok(CatalogPageResult {
+        items,
+        raw_count,
+        last_page,
+    })
+}
+
 pub async fn search_addons(
     client: &Client,
     addons: &[InstalledAddon],

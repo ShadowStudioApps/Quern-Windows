@@ -331,6 +331,28 @@ export interface QuernStrings {
   seekPreviewsLabel: string;
   seekPreviewsDesc: string;
   nextEpisodeStreamMissing: string;
+  // Batch 4 (Search, Discover, New-episode badges)
+  searchConnectionError: string;
+  navDiscover: string;
+  discoverTitle: string;
+  discoverMovies: string;
+  discoverSeries: string;
+  discoverAnime: string;
+  discoverAddonAll: string;
+  discoverGenreAll: string;
+  discoverLanguageAll: string;
+  discoverYearAll: string;
+  discoverBefore1980: string;
+  discoverNoAddonsTitle: string;
+  discoverNoAddonsBody: string;
+  discoverOpenAddonsBtn: string;
+  discoverChooseLanguageTitle: string;
+  discoverChooseLanguageBody: string;
+  discoverLoadMoreBtn: string;
+  discoverRetryFailedBtn: string;
+  discoverEmptyText: string;
+  newEpisodeBadge: string;
+  newEpisodesTodayTitle: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -683,6 +705,27 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     seekPreviewsLabel: "Seek preview thumbnails",
     seekPreviewsDesc: "Show preview thumbnails while scrubbing the timeline.",
     nextEpisodeStreamMissing: "No automatic stream found for {ep}.",
+    searchConnectionError: "Couldn't reach any search source. Check your connection and try again.",
+    navDiscover: "Discover",
+    discoverTitle: "Discover",
+    discoverMovies: "Movies",
+    discoverSeries: "Series",
+    discoverAnime: "Anime",
+    discoverAddonAll: "All addons",
+    discoverGenreAll: "All genres",
+    discoverLanguageAll: "All languages",
+    discoverYearAll: "All years",
+    discoverBefore1980: "Before 1980",
+    discoverNoAddonsTitle: "No Discover catalogs available",
+    discoverNoAddonsBody: "Install or enable an addon with catalogs to browse Movies, Series, and Anime here.",
+    discoverOpenAddonsBtn: "Open Addons",
+    discoverChooseLanguageTitle: "Choose a language",
+    discoverChooseLanguageBody: "Pick a language above to load titles for this filter.",
+    discoverLoadMoreBtn: "Load more",
+    discoverRetryFailedBtn: "Retry failed",
+    discoverEmptyText: "No titles match these filters yet.",
+    newEpisodeBadge: "New",
+    newEpisodesTodayTitle: "New episodes",
   },
   ar: {
     brand: "QUERN",
@@ -1033,5 +1076,26 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     seekPreviewsLabel: "مصغرات المعاينة عند التقديم",
     seekPreviewsDesc: "عرض صور مصغّرة للمعاينة أثناء التمرير على شريط الوقت.",
     nextEpisodeStreamMissing: "تعذّر إيجاد مصدر تلقائي للحلقة {ep}.",
+    searchConnectionError: "تعذّر الوصول إلى أي مصدر بحث. تحقّق من الاتصال وحاول مجدداً.",
+    navDiscover: "استكشف",
+    discoverTitle: "استكشف",
+    discoverMovies: "أفلام",
+    discoverSeries: "مسلسلات",
+    discoverAnime: "أنمي",
+    discoverAddonAll: "كل الإضافات",
+    discoverGenreAll: "كل التصنيفات",
+    discoverLanguageAll: "كل اللغات",
+    discoverYearAll: "كل السنوات",
+    discoverBefore1980: "قبل 1980",
+    discoverNoAddonsTitle: "لا توجد قوائم استكشاف متاحة",
+    discoverNoAddonsBody: "ثبّت أو فعّل إضافة تحتوي على قوائم لتصفّح الأفلام والمسلسلات والأنمي هنا.",
+    discoverOpenAddonsBtn: "فتح الإضافات",
+    discoverChooseLanguageTitle: "اختر لغة",
+    discoverChooseLanguageBody: "اختر لغة من الأعلى لعرض العناوين لهذا الفلتر.",
+    discoverLoadMoreBtn: "تحميل المزيد",
+    discoverRetryFailedBtn: "إعادة المحاولة للفاشلة",
+    discoverEmptyText: "لا توجد عناوين مطابقة لهذه الفلاتر حالياً.",
+    newEpisodeBadge: "جديد",
+    newEpisodesTodayTitle: "حلقات جديدة",
   },
 };

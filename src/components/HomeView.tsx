@@ -24,6 +24,7 @@ import {
   watchedMovieIdsFromRecords,
 } from "../data/detailsPolicy";
 import { isFinishedProgress } from "../data/sourceStreamGuard";
+import { canonicalSeriesKeyFromId } from "../data/outTodayEpisodes";
 import { QuernStrings } from "../i18n/strings";
 import {
   CatalogRow,
@@ -61,6 +62,7 @@ export function HomeView({
   collections,
   homeRowOrder,
   continueWatching,
+  newEpisodeBadges,
   loading,
   hasAddons,
   homePrefs,
@@ -82,6 +84,7 @@ export function HomeView({
   collections: HomeCollection[];
   homeRowOrder: string[];
   continueWatching: WatchProgressItem[];
+  newEpisodeBadges?: Map<string, string>;
   loading: boolean;
   hasAddons: boolean;
   homePrefs: HomePreferences;
@@ -465,6 +468,25 @@ export function HomeView({
                               {strings.cwNextUpBadge}
                             </span>
                           )}
+                          {(() => {
+                            const newCode = newEpisodeBadges?.get(
+                              canonicalSeriesKeyFromId(cw.episodeId || cw.contentId)
+                            );
+                            return newCode ? (
+                              <span
+                                style={{
+                                  padding: "1px 7px",
+                                  borderRadius: 999,
+                                  background: "var(--q-accent)",
+                                  color: "var(--q-accent-ink)",
+                                  fontSize: 10.5,
+                                  fontWeight: 800,
+                                }}
+                              >
+                                {strings.newEpisodeBadge} · {newCode}
+                              </span>
+                            ) : null;
+                          })()}
                         </div>
                       )}
                       <div

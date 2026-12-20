@@ -1197,6 +1197,117 @@ async fn fetch_home_catalogs() -> Result<Vec<CatalogRow>, String> {
     Ok(fetch_home_rows(&client, &state.addons, &hidden).await)
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchSourceEntry {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchSourcesList {
+    addons: Vec<SearchSourceEntry>,
+    servers: Vec<SearchSourceEntry>,
+    has_tmdb_key: bool,
+}
+
+#[tauri::command]
+fn search_list_sources() -> SearchSourcesList {
+    let state = read_state_from_disk();
+    let dir = state_dir();
+    let addons = state
+        .addons
+        .into_iter()
+        .filter(|a| a.enabled && !a.unresolved && a.catalogs.iter().any(|c| c.extra.iter().any(|e| e.name == "search")))
+        .map(|a| SearchSourceEntry { id: a.id, name: a.name })
+        .collect();
+    let servers = servers::list_searchable_servers(&dir)
+        .into_iter()
+        .map(|(id, name)| SearchSourceEntry { id, name })
+        .collect();
+    let has_tmdb_key = tmdb::has_effective_key(&dir);
+    SearchSourcesList {
+        addons,
+        servers,
+        has_tmdb_key,
+    }
+}
+
+#[tauri::command]
+async fn search_single_addon(addon_id: String, query: String) -> Result<Vec<MediaItem>, String> {
+    let state = read_state_from_disk();
+    let addon = state
+        .addons
+        .into_iter()
+        .find(|a| a.id == addon_id && a.enabled && !a.unresolved)
+        .ok_or_else(|| "Addon not found".to_string())?;
+    let client = http_client();
+    addons::search_single_addon(&client, &addon, &query, 6).await
+}
+
+#[tauri::command]
+async fn search_single_server(server_id: String, query: String) -> Result<Vec<MediaItem>, String> {
+    servers::search_single_server(&state_dir(), &server_id, &query).await
+}
+
+#[tauri::command]
+async fn search_tmdb_titles(query: String) -> Result<Vec<MediaItem>, String> {
+    let client = http_client();
+    tmdb::search_tmdb_multi(&client, &state_dir(), &query).await
+}
+
+#[tauri::command]
+async fn discover_fetch_addon_page(
+    addon_id: String,
+    raw_type: String,
+    catalog_id: String,
+    genre: Option<String>,
+    extra_params: HashMap<String, String>,
+    skip: Option<usize>,
+) -> Result<addons::CatalogPageResult, String> {
+    let state = read_state_from_disk();
+    let addon = state
+        .addons
+        .into_iter()
+        .find(|a| a.id == addon_id && a.enabled && !a.unresolved)
+        .ok_or_else(|| "Addon not found".to_string())?;
+    let client = http_client();
+    addons::fetch_discover_catalog_page(
+        &client,
+        &addon,
+        &raw_type,
+        &catalog_id,
+        genre.as_deref(),
+        &extra_params,
+        skip,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn discover_fetch_tmdb_page(
+    raw_type: String,
+    original_language: String,
+    genre_ids: Vec<i32>,
+    year_from: Option<i32>,
+    year_to: Option<i32>,
+    page: u32,
+) -> Result<tmdb::TmdbDiscoverPageResult, String> {
+    let client = http_client();
+    tmdb::fetch_discover_page(
+        &client,
+        &state_dir(),
+        &raw_type,
+        &original_language,
+        &genre_ids,
+        year_from,
+        year_to,
+        page,
+    )
+    .await
+}
+
 #[tauri::command]
 async fn search_all_addons(query: String) -> Result<Vec<MediaItem>, String> {
     let state = read_state_from_disk();
@@ -2193,6 +2304,12 @@ pub fn run() {
             fetch_collection_folder_items,
             tmdb_collection_discover_options,
             fetch_home_catalogs,
+            search_list_sources,
+            search_single_addon,
+            search_single_server,
+            search_tmdb_titles,
+            discover_fetch_addon_page,
+            discover_fetch_tmdb_page,
             search_all_addons,
             get_media_detail,
             get_media_streams,

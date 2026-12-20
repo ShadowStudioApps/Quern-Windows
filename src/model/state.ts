@@ -370,7 +370,7 @@ export interface CrashRecoverySnapshot {
   pendingRestore: boolean;
 }
 
-export type AppTab = "home" | "search" | "library" | "settings";
+export type AppTab = "home" | "discover" | "search" | "library" | "settings";
 
 export const DEFAULT_SUBTITLE_PREFS: SubtitlePreferences = {
   preferredLang: "ar",
