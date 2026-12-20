@@ -3,27 +3,20 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  Cloud,
   Copy,
   Download,
   FileText,
   Folder,
   Image,
   Info,
-  LayoutGrid,
-  Link2,
   Lock,
   LogOut,
-  Palette,
   Pencil,
   Pin,
-  PlayCircle,
   Plus,
-  Puzzle,
   RefreshCw,
   Search,
   ShieldAlert,
-  Sliders,
   Trash2,
   Upload,
   User,
@@ -74,7 +67,7 @@ import {
   traktRequestDeviceCode,
   traktSaveCredentials,
 } from "../data/storage";
-import { QuernStrings } from "../i18n/strings";
+import { APP_LANGUAGES, QuernStrings } from "../i18n/strings";
 import {
   CardCornerPreset,
   CardShapePreset,
@@ -93,6 +86,7 @@ import { CollectionTmdbFolderAdder } from "./CollectionTmdbFolderAdder";
 import { removeSeriesPreferencesForProfile } from "../data/seriesPreferences";
 import { DebridIntegrationsPanel } from "./DebridIntegrationsPanel";
 import { EditProfileModal } from "./EditProfileModal";
+import { GemIcon, GemIconName } from "./GemIcon";
 import { MediaServersPanel } from "./MediaServersPanel";
 import { PinKeypadModal } from "./PinKeypadModal";
 import { ProfileAvatarCircle, ProfileAvatarPicker } from "./ProfileAvatar";
@@ -857,16 +851,16 @@ export function SettingsView({
   };
 
   // Exact 9 Settings Groups from Quern v1.10.0+
-  const navItems: [SettingsSection, string, typeof Cloud][] = [
-    ["account", strings.secAccount, Cloud],
-    ["profile", strings.secProfile, User],
-    ["addons", strings.secAddons, Puzzle],
-    ["appearance", strings.secAppearance, Palette],
-    ["layout", strings.secLayout, LayoutGrid],
-    ["playback", strings.secPlayback, PlayCircle],
-    ["integrations", strings.secIntegrations, Link2],
-    ["advanced", strings.secAdvanced, Sliders],
-    ["about", strings.secAbout, Info],
+  const navItems: [SettingsSection, string, GemIconName][] = [
+    ["account", strings.secAccount, "ACCOUNT"],
+    ["profile", strings.secProfile, "PROFILE"],
+    ["addons", strings.secAddons, "ADDONS"],
+    ["appearance", strings.secAppearance, "APPEARANCE"],
+    ["layout", strings.secLayout, "LAYOUT"],
+    ["playback", strings.secPlayback, "PLAYBACK"],
+    ["integrations", strings.secIntegrations, "INTEGRATIONS"],
+    ["advanced", strings.secAdvanced, "ADVANCED"],
+    ["about", strings.secAbout, "ABOUT"],
   ];
 
   const searchHits = useMemo(() => {
@@ -957,13 +951,13 @@ export function SettingsView({
       <div className="q-settings-layout">
         {/* 9-Group Settings Navigation */}
         <nav className="q-settings-nav">
-          {navItems.map(([id, label, Icon]) => (
+          {navItems.map(([id, label, iconName]) => (
             <button
               key={id}
               className={`q-rail-item ${section === id ? "active" : ""}`}
               onClick={() => setSection(id)}
             >
-              <Icon size={17} />
+              <GemIcon name={iconName} active={section === id} theme={state.theme} size={18} />
               <span>{label}</span>
             </button>
           ))}
@@ -1962,18 +1956,15 @@ export function SettingsView({
                     <div style={{ fontSize: 12.5, color: "var(--q-text-muted)" }}>{strings.languageDesc}</div>
                   </div>
                   <div className="q-pill-row">
-                    <button
-                      className={`q-pill ${state.language === "en" ? "active" : ""}`}
-                      onClick={() => onUpdateState((prev) => ({ ...prev, language: "en" }))}
-                    >
-                      English
-                    </button>
-                    <button
-                      className={`q-pill ${state.language === "ar" ? "active" : ""}`}
-                      onClick={() => onUpdateState((prev) => ({ ...prev, language: "ar" }))}
-                    >
-                      العربية (RTL)
-                    </button>
+                    {APP_LANGUAGES.map((lang) => (
+                      <button
+                        key={lang.id}
+                        className={`q-pill ${state.language === lang.id ? "active" : ""}`}
+                        onClick={() => onUpdateState((prev) => ({ ...prev, language: lang.id }))}
+                      >
+                        {lang.isRtl ? `${lang.label} (RTL)` : lang.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 

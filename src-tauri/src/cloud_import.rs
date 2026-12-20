@@ -66,12 +66,7 @@ pub fn export_quern1_code(state: &DesktopState) -> Result<String, String> {
         .filter(|a| a.enabled && !a.manifest_url.trim().is_empty())
         .map(|a| a.manifest_url.trim().to_string())
         .collect();
-    let language = match state.language.to_ascii_lowercase().as_str() {
-        "ar" | "arabic" => "ARABIC",
-        "en" | "english" => "ENGLISH",
-        _ => "SYSTEM",
-    }
-    .to_string();
+    let language = crate::sync::pc_lang_to_android_enum(&state.language).to_string();
     let theme = from_stored_theme(Some(&state.theme), None)
         .unwrap_or("RUBY")
         .to_string();
@@ -112,10 +107,8 @@ pub fn decode_quern1_code(code: &str) -> Result<QuernSyncBundle, String> {
 }
 
 pub fn apply_quern1_bundle_settings(state: &mut DesktopState, bundle: &QuernSyncBundle) {
-    match bundle.language.to_ascii_uppercase().as_str() {
-        "ARABIC" | "AR" => state.language = "ar".to_string(),
-        "ENGLISH" | "EN" => state.language = "en".to_string(),
-        _ => {}
+    if let Some(code) = crate::sync::android_enum_to_pc_lang(&bundle.language) {
+        state.language = code.to_string();
     }
     if let Some(mapped) = from_stored_theme(Some(&bundle.theme), None) {
         state.theme = mapped.to_string();

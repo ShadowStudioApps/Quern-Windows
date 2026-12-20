@@ -1024,10 +1024,8 @@ fn parse_plugin_records(obj: &Value) -> Result<Vec<(PluginRepository, bool, u64)
 
 fn apply_settings_values(target: &mut DesktopState, values: &Map<String, Value>) {
     if let Some(lang) = values.get("language").and_then(|v| v.as_str()) {
-        match lang.to_ascii_uppercase().as_str() {
-            "ARABIC" | "AR" => target.language = "ar".to_string(),
-            "ENGLISH" | "EN" => target.language = "en".to_string(),
-            _ => {}
+        if let Some(code) = crate::sync::android_enum_to_pc_lang(lang) {
+            target.language = code.to_string();
         }
     }
     let raw_theme = values.get("theme").and_then(|v| v.as_str());

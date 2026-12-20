@@ -1,4 +1,23 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  GEM_INACTIVE_HI,
+  GEM_INACTIVE_LO,
+  GEM_INACTIVE_MID,
+  resolveGemIconColors,
+} from "../src/data/gemIconColors.ts";
+import {
+  avatarForKey,
+  LEGACY_AVATAR_KEY_MAP,
+  PROFILE_AVATARS,
+} from "../src/data/avatars.ts";
+import {
+  APP_LANGUAGES,
+  isRtlLang,
+  resolveEffectiveLang,
+  STRINGS,
+} from "../src/i18n/strings.ts";
 import {
   buildNewEpisodeBadgeMap,
   collectFollowedSeriesIds,
@@ -1318,3 +1337,90 @@ console.log("discoverPolicy Part B tests passed (1/1)");
   assert.ok(collectFollowedSeriesIds({ progressRows: [] }).length === 0);
 }
 console.log("outTodayEpisodes Part C tests passed (1/1)");
+
+// =========================================================================
+// Batch 6 Part A: GemIcons active/inactive colours & no RTL mirroring
+// =========================================================================
+{
+  const themes = [
+    { gemHi: "#FFD6DF", accent: "#FF4D6D", gemLo: "#A31432" },
+    { gemHi: "#F3E3FF", accent: "#C084FC", gemLo: "#6B21A8" },
+    { gemHi: "#D4FFF4", accent: "#3CE5C0", gemLo: "#117A6B" },
+    { gemHi: "#FFF2C2", accent: "#F2B84B", gemLo: "#B87414" },
+  ];
+  for (const t of themes) {
+    const active = resolveGemIconColors(true, t);
+    assert.equal(active.hi, t.gemHi);
+    assert.equal(active.mid, t.accent);
+    assert.equal(active.lo, t.gemLo);
+    const inactive = resolveGemIconColors(false, t);
+    assert.equal(inactive.hi, GEM_INACTIVE_HI);
+    assert.equal(inactive.mid, GEM_INACTIVE_MID);
+    assert.equal(inactive.lo, GEM_INACTIVE_LO);
+  }
+  const src = fs.readFileSync(path.resolve("src/components/GemIcon.tsx"), "utf8");
+  assert.ok(src.includes('transform: "none"'), "GemIcon must never mirror in RTL");
+  assert.ok(src.includes('direction: "ltr"'), "GemIcon must keep LTR direction");
+  assert.ok(!src.includes("feGaussianBlur"), "GemIcon must have no blur filter");
+  assert.ok(!src.includes("drop-shadow"), "GemIcon must have no glow/shadow");
+}
+console.log("gemIcons Part A tests passed (1/1)");
+
+// =========================================================================
+// Batch 6 Part B: All 66 Android avatars & legacy key mapping
+// =========================================================================
+{
+  assert.equal(PROFILE_AVATARS.length, 66);
+  assert.equal(PROFILE_AVATARS.filter((a) => a.group === "animals").length, 22);
+  assert.equal(PROFILE_AVATARS.filter((a) => a.group === "characters").length, 19);
+  assert.equal(PROFILE_AVATARS.filter((a) => a.group === "people").length, 25);
+  for (const av of PROFILE_AVATARS) {
+    const diskPath = path.resolve("public", av.src.replace(/^\//, ""));
+    assert.ok(fs.existsSync(diskPath), `missing avatar file: ${diskPath}`);
+    assert.equal(avatarForKey(av.key)?.key, av.key);
+  }
+  // Former legacy keys that are now direct bundled avatars
+  assert.equal(avatarForKey("panda")?.key, "panda");
+  assert.equal(avatarForKey("ninja")?.key, "ninja");
+  assert.equal(avatarForKey("gamer")?.key, "gamer");
+  // Every legacy alias resolves to a real avatar
+  for (const [legacy, target] of Object.entries(LEGACY_AVATAR_KEY_MAP)) {
+    assert.equal(avatarForKey(legacy)?.key, target, `legacy key ${legacy} -> ${target}`);
+  }
+}
+console.log("avatars Part B tests passed (1/1)");
+
+// =========================================================================
+// Batch 6 Part C: 9 AppLanguages, System fallback, RTL, keys & placeholders
+// =========================================================================
+{
+  assert.equal(APP_LANGUAGES.length, 9);
+  assert.equal(resolveEffectiveLang("system", "ja-JP"), "en");
+  assert.equal(resolveEffectiveLang("system", "fr-FR"), "fr");
+  assert.equal(resolveEffectiveLang("system", "pt-BR"), "pt");
+  assert.equal(resolveEffectiveLang("system", "ar-IQ"), "ar");
+  assert.equal(isRtlLang("ar"), true);
+  assert.equal(isRtlLang("system", "ar-SA"), true);
+  for (const code of ["en", "fr", "es", "de", "tr", "ru", "pt"]) {
+    assert.equal(isRtlLang(code), false, `${code} must be LTR`);
+  }
+  const enKeys = Object.keys(STRINGS.en);
+  const ph = (s) => (s.match(/\{[a-zA-Z0-9_]+\}|%[0-9$]*[sd]/g) ?? []).sort().join(",");
+  for (const lang of ["ar", "en", "fr", "es", "de", "tr", "ru", "pt"]) {
+    const tbl = STRINGS[lang];
+    for (const k of enKeys) {
+      if (typeof STRINGS.en[k] === "object" && STRINGS.en[k] !== null) {
+        assert.equal(typeof tbl[k], "object", `missing object key ${lang}.${k}`);
+        for (const sub of Object.keys(STRINGS.en[k])) {
+          assert.equal(typeof tbl[k][sub], "string", `missing nested key ${lang}.${k}.${sub}`);
+          assert.ok(tbl[k][sub].length > 0, `empty nested key ${lang}.${k}.${sub}`);
+        }
+        continue;
+      }
+      assert.equal(typeof tbl[k], "string", `missing key ${lang}.${k}`);
+      assert.ok(tbl[k].length > 0, `empty key ${lang}.${k}`);
+      assert.equal(ph(tbl[k]), ph(STRINGS.en[k]), `placeholder mismatch in ${lang}.${k}`);
+    }
+  }
+}
+console.log("i18n Part C tests passed (1/1)");

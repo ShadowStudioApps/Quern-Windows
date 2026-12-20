@@ -1,4 +1,5 @@
 import { AppThemePreset } from "../data/themes";
+import type { Lang } from "../i18n/strings";
 
 export interface UserProfile {
   id: string;
@@ -283,7 +284,7 @@ export interface WatchProgressItem {
 }
 
 export interface DesktopState {
-  language: "en" | "ar";
+  language: Lang;
   uiScalePercent: number;
   theme: AppThemePreset;
   amoledPureBlack: boolean;

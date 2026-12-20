@@ -39,6 +39,38 @@ pub const ACTIVE_SECTIONS: &[(&str, bool)] = &[
 pub const RETIRED_THEMES: &[&str] = &["ONYX", "SLATE", "SILVER", "SAPPHIRE"];
 const KEY_ADDED_AFTER_1_14: &str = "seekPreviewImagesEnabled";
 
+/// Maps a PC language code (`system`, `ar`, `en`, `fr`, `es`, `de`, `tr`, `ru`, `pt`) to Android `AppLanguage` enum.
+pub fn pc_lang_to_android_enum(lang: &str) -> &'static str {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "system" | "auto" => "SYSTEM",
+        "ar" | "arabic" => "ARABIC",
+        "en" | "english" => "ENGLISH",
+        "fr" | "french" => "FRENCH",
+        "es" | "spanish" => "SPANISH",
+        "de" | "german" => "GERMAN",
+        "tr" | "turkish" => "TURKISH",
+        "ru" | "russian" => "RUSSIAN",
+        "pt" | "portuguese" => "PORTUGUESE",
+        _ => "ENGLISH",
+    }
+}
+
+/// Maps an Android `AppLanguage` enum name to a PC language code.
+pub fn android_enum_to_pc_lang(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "SYSTEM" => Some("system"),
+        "ARABIC" | "AR" => Some("ar"),
+        "ENGLISH" | "EN" => Some("en"),
+        "FRENCH" | "FR" => Some("fr"),
+        "SPANISH" | "ES" => Some("es"),
+        "GERMAN" | "DE" => Some("de"),
+        "TURKISH" | "TR" => Some("tr"),
+        "RUSSIAN" | "RU" => Some("ru"),
+        "PORTUGUESE" | "PT" => Some("pt"),
+        _ => None,
+    }
+}
+
 pub fn is_known_android_theme(theme: &str) -> bool {
     matches!(
         theme.trim().to_ascii_uppercase().as_str(),
@@ -1179,12 +1211,7 @@ fn build_settings_payload_with_forced_theme(
         .map(|prev| prev != state.language.as_str())
         .unwrap_or(!values.contains_key("language"));
     if lang_changed {
-        let lang_enum = if state.language == "ar" {
-            "ARABIC"
-        } else {
-            "ENGLISH"
-        };
-        values.insert("language".into(), json!(lang_enum));
+        values.insert("language".into(), json!(pc_lang_to_android_enum(&state.language)));
     }
 
     root.insert("formatVersion".into(), json!(1));
@@ -1884,11 +1911,8 @@ pub fn apply_resolved_section_to_state(
                         state.theme = resolved.to_string();
                     }
                     if let Some(lang) = raw["values"]["language"].as_str() {
-                        match lang.trim().to_ascii_uppercase().as_str() {
-                            "ARABIC" | "AR" => state.language = "ar".to_string(),
-                            "ENGLISH" | "EN" => state.language = "en".to_string(),
-                            // B4: Keep local language for SYSTEM / FRENCH / etc. without overwriting remote!
-                            _ => {}
+                        if let Some(code) = android_enum_to_pc_lang(lang) {
+                            state.language = code.to_string();
                         }
                     }
                     meta.last_synced_theme = Some(state.theme.clone());

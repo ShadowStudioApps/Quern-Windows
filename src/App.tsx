@@ -116,7 +116,7 @@ import {
   shouldShowSearchNoResults,
 } from "./data/searchSession";
 import { applyThemeCssVars } from "./data/themes";
-import { STRINGS } from "./i18n/strings";
+import { getStrings, isRtlLang, resolveEffectiveLang } from "./i18n/strings";
 import {
   AppTab,
   CatalogRow,
@@ -510,14 +510,16 @@ export function App() {
     applyThemeCssVars(effectiveTheme, effectiveAmoled);
   }, [effectiveTheme, effectiveAmoled]);
 
-  const strings = STRINGS[state.language];
+  const effectiveLang = resolveEffectiveLang(state.language);
+  const isArabic = isRtlLang(state.language);
+  const strings = getStrings(state.language);
   const activeProfile =
     state.profiles.find((p) => p.id === state.activeProfileId) ?? state.profiles[0];
 
   useEffect(() => {
-    document.documentElement.lang = state.language;
-    document.documentElement.dir = state.language === "ar" ? "rtl" : "ltr";
-  }, [state.language]);
+    document.documentElement.lang = effectiveLang;
+    document.documentElement.dir = isArabic ? "rtl" : "ltr";
+  }, [effectiveLang, isArabic]);
 
   const pushTimerRef = useRef<number | null>(null);
   const signedInRef = useRef(false);
@@ -1632,6 +1634,7 @@ export function App() {
           <NavRail
             tab={tab}
             activeProfile={activeProfile}
+            theme={state.theme}
             navigationStyle={state.navigationStyle}
             sidebarAutoHide={state.sidebarAutoHide}
             amoledPureBlack={effectiveAmoled}
@@ -1660,7 +1663,7 @@ export function App() {
                 pluginRepos={state.pluginRepos}
                 safeModeActive={safeMode.safeModeActive}
                 hideEpisodeSpoilers={Boolean(state.homePrefs.hideEpisodeSpoilers)}
-                isArabic={state.language === "ar"}
+                isArabic={isArabic}
                 sourceMemory={state.sourceMemory}
                 codecMemory={state.codecMemory ?? {}}
                 seriesPreference={
@@ -1789,7 +1792,7 @@ export function App() {
             ) : tab === "discover" ? (
               <DiscoverView
                 profileId={activeProfile.id}
-                appLanguage={state.language}
+                appLanguage={effectiveLang}
                 addons={state.addons}
                 watchedMovieIds={watchedMovieIds}
                 showRating={state.homePrefs.showPosterRatings}

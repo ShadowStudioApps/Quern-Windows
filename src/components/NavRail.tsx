@@ -1,43 +1,13 @@
 import { useState } from "react";
-import { Bookmark, Compass, Home, Settings } from "lucide-react";
 import { QuernStrings } from "../i18n/strings";
 import { AppTab, NavigationStyle, UserProfile } from "../model/state";
+import { GemIcon, GemIconName } from "./GemIcon";
 import { ProfileAvatarCircle } from "./ProfileAvatar";
-
-function SearchPlayIcon({
-  size = 18,
-  active = false,
-}: {
-  size?: number;
-  active?: boolean;
-}) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={active ? 2.15 : 1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      style={{ flexShrink: 0 }}
-    >
-      <circle cx="10.5" cy="10.5" r="7.5" />
-      <path d="M16.1 16.1L21 21" />
-      <polygon
-        points="8.8,7.6 13.7,10.5 8.8,13.4"
-        fill={active ? "currentColor" : "none"}
-        strokeWidth={1.7}
-      />
-    </svg>
-  );
-}
 
 export function NavRail({
   tab,
   activeProfile,
+  theme = "RUBY",
   navigationStyle = "SIDEBAR_LEFT",
   sidebarAutoHide = false,
   amoledPureBlack = false,
@@ -47,6 +17,7 @@ export function NavRail({
 }: {
   tab: AppTab;
   activeProfile: UserProfile;
+  theme?: string;
   navigationStyle?: NavigationStyle;
   sidebarAutoHide?: boolean;
   amoledPureBlack?: boolean;
@@ -57,18 +28,14 @@ export function NavRail({
   const [hovered, setHovered] = useState(false);
 
   const renderIcon = (id: AppTab, size: number, active: boolean) => {
-    switch (id) {
-      case "home":
-        return <Home size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
-      case "discover":
-        return <Compass size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
-      case "search":
-        return <SearchPlayIcon size={size} active={active} />;
-      case "library":
-        return <Bookmark size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
-      case "settings":
-        return <Settings size={size} strokeWidth={active ? 2.15 : 1.9} style={{ flexShrink: 0 }} />;
-    }
+    const map: Record<AppTab, GemIconName> = {
+      home: "HOME",
+      discover: "DISCOVER",
+      search: "SEARCH",
+      library: "LIBRARY",
+      settings: "SETTINGS",
+    };
+    return <GemIcon name={map[id]} active={active} theme={theme} size={size} />;
   };
 
   const items: [AppTab, string][] = [

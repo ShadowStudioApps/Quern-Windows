@@ -1,4 +1,68 @@
-export type Lang = "en" | "ar";
+import { DE_STRINGS } from "./locales/de.ts";
+import { ES_STRINGS } from "./locales/es.ts";
+import { FR_STRINGS } from "./locales/fr.ts";
+import { PT_STRINGS } from "./locales/pt.ts";
+import { RU_STRINGS } from "./locales/ru.ts";
+import { TR_STRINGS } from "./locales/tr.ts";
+
+export type Lang = "system" | "ar" | "en" | "fr" | "es" | "de" | "tr" | "ru" | "pt";
+export type EffectiveLang = Exclude<Lang, "system">;
+
+export interface AppLanguageDef {
+  id: Lang;
+  androidEnum: string;
+  label: string;
+  isRtl: boolean;
+}
+
+/** Exact match to Android `AppLanguage` enum in `AppSettings.kt`. Only Arabic is RTL. */
+export const APP_LANGUAGES: AppLanguageDef[] = [
+  { id: "system", androidEnum: "SYSTEM", label: "System Default (Auto)", isRtl: false },
+  { id: "ar", androidEnum: "ARABIC", label: "العربية", isRtl: true },
+  { id: "en", androidEnum: "ENGLISH", label: "English", isRtl: false },
+  { id: "fr", androidEnum: "FRENCH", label: "Français", isRtl: false },
+  { id: "es", androidEnum: "SPANISH", label: "Español", isRtl: false },
+  { id: "de", androidEnum: "GERMAN", label: "Deutsch", isRtl: false },
+  { id: "tr", androidEnum: "TURKISH", label: "Türkçe", isRtl: false },
+  { id: "ru", androidEnum: "RUSSIAN", label: "Русский", isRtl: false },
+  { id: "pt", androidEnum: "PORTUGUESE", label: "Português", isRtl: false },
+];
+
+const CONCRETE_LANGS: EffectiveLang[] = ["ar", "en", "fr", "es", "de", "tr", "ru", "pt"];
+
+export function normalizeLangCode(raw: string | null | undefined): Lang {
+  const s = (raw ?? "").trim().toLowerCase();
+  if (s === "system" || s === "auto") return "system";
+  if (s === "ar" || s === "arabic") return "ar";
+  if (s === "en" || s === "english") return "en";
+  if (s === "fr" || s === "french") return "fr";
+  if (s === "es" || s === "spanish") return "es";
+  if (s === "de" || s === "german") return "de";
+  if (s === "tr" || s === "turkish") return "tr";
+  if (s === "ru" || s === "russian") return "ru";
+  if (s === "pt" || s === "portuguese") return "pt";
+  return "system";
+}
+
+/** Exact port of Android `AppLanguage.resolveEffective()`. System falls back to English. */
+export function resolveEffectiveLang(
+  lang: string | null | undefined,
+  systemLocale?: string
+): EffectiveLang {
+  const normalized = normalizeLangCode(lang);
+  if (normalized !== "system") return normalized;
+  const rawLocale =
+    systemLocale ??
+    (typeof navigator !== "undefined" ? navigator.language : undefined) ??
+    "en";
+  const primary = rawLocale.trim().toLowerCase().split(/[-_]/)[0];
+  return (CONCRETE_LANGS as string[]).includes(primary) ? (primary as EffectiveLang) : "en";
+}
+
+/** Only Arabic is RTL. */
+export function isRtlLang(lang: string | null | undefined, systemLocale?: string): boolean {
+  return resolveEffectiveLang(lang, systemLocale) === "ar";
+}
 
 export interface QuernStrings {
   brand: string;
@@ -393,7 +457,7 @@ export interface QuernStrings {
   stremioImportBtn: string;
 }
 
-export const STRINGS: Record<Lang, QuernStrings> = {
+const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
   en: {
     brand: "QUERN",
     navHome: "Home",
@@ -1211,3 +1275,20 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     stremioImportBtn: "استيراد من Stremio",
   },
 };
+
+export const STRINGS: Record<EffectiveLang, QuernStrings> = {
+  en: RAW_STRINGS.en,
+  ar: { ...RAW_STRINGS.en, ...RAW_STRINGS.ar },
+  fr: { ...RAW_STRINGS.en, ...FR_STRINGS },
+  es: { ...RAW_STRINGS.en, ...ES_STRINGS },
+  de: { ...RAW_STRINGS.en, ...DE_STRINGS },
+  tr: { ...RAW_STRINGS.en, ...TR_STRINGS },
+  ru: { ...RAW_STRINGS.en, ...RU_STRINGS },
+  pt: { ...RAW_STRINGS.en, ...PT_STRINGS },
+};
+
+/** Returns complete strings for `lang` with automatic runtime fallback to English. */
+export function getStrings(lang: string | null | undefined, systemLocale?: string): QuernStrings {
+  const effective = resolveEffectiveLang(lang, systemLocale);
+  return STRINGS[effective] ?? STRINGS.en;
+}
