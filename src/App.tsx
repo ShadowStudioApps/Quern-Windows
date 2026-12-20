@@ -44,6 +44,13 @@ import {
   seriesPreferenceStorageKey,
 } from "./data/seriesPreferences";
 import {
+  closeOnEpisodeSwitchFailure,
+  EpisodeChoiceGate,
+  EpisodeReason,
+  onStillWatchingEpisodeTransition,
+  orderedPlayerEpisodes,
+} from "./data/playerPolicy";
+import {
   effectiveStartPositionMs,
   guardAndSortStreams,
   isFinishedProgress,
@@ -115,6 +122,8 @@ interface ActivePlayback {
   expectedRuntimeMinutes: number | null;
   episodeId?: string;
   episodeLabel?: string;
+  synopsis?: string | null;
+  pauseForStillWatching?: boolean;
   nextEpisode?: EpisodeItem | null;
   source: StreamSource;
   allSources: StreamSource[];
@@ -296,6 +305,15 @@ export function App() {
   const inDetailsRef = useRef(false);
   const launchTsRef = useRef(Date.now());
   const firstRowLoggedRef = useRef(false);
+  const consecutiveAutoPlaysRef = useRef(0);
+  const episodeChoiceGateRef = useRef(new EpisodeChoiceGate());
+  const playbackRef = useRef<ActivePlayback | null>(null);
+  const [episodeSwitchLoadingId, setEpisodeSwitchLoadingId] = useState<string | null>(null);
+  const [episodeSwitchMissing, setEpisodeSwitchMissing] = useState<EpisodeItem | null>(null);
+
+  useEffect(() => {
+    playbackRef.current = playback;
+  }, [playback]);
 
   useEffect(() => {
     inDetailsRef.current = Boolean(selectedMedia);
@@ -1103,29 +1121,95 @@ export function App() {
     setSelectedMedia(detailItem);
   };
 
-  const handleNextEpisode = async () => {
-    if (!playback?.nextEpisode) return;
-    const ep = playback.nextEpisode;
-    const found = await getMediaStreams(playback.mediaType, ep.id).catch(() => []);
-    const guarded = guardAndSortStreams(found);
-    const playable = guarded.filter((s) => Boolean(s.url));
-    const best = pickBestPlayableStream(playable);
-    if (!best) {
-      setPlayback(null);
+  const handleSwitchEpisode = async (
+    ep: EpisodeItem,
+    reason: EpisodeReason,
+    knownEpisodes?: EpisodeItem[]
+  ) => {
+    const active = playbackRef.current;
+    if (!active) return;
+    const originalStreamId = active.streamId;
+    const ticket = episodeChoiceGateRef.current.advance();
+    setEpisodeSwitchLoadingId(ep.id);
+    setEpisodeSwitchMissing(null);
+
+    const isAutoPlay = reason !== "MANUAL";
+    const transition = onStillWatchingEpisodeTransition({
+      currentConsecutiveAutoPlays: consecutiveAutoPlaysRef.current,
+      isAutoPlay,
+      enabled: state.playbackPrefs.stillWatchingEnabled !== false,
+      threshold: state.playbackPrefs.stillWatchingEpisodes ?? 3,
+    });
+
+    const found = await getMediaStreams(active.mediaType, ep.id).catch(() => []);
+    if (
+      !episodeChoiceGateRef.current.accepts(
+        ticket,
+        originalStreamId,
+        playbackRef.current?.streamId ?? null
+      )
+    ) {
       return;
     }
-    const baseTitle = playback.title.split(" · S")[0];
+
+    const sid = resolvePlaybackSeriesId(active.mediaType, active.seriesId, active.contentId);
+    const pref = sid
+      ? (stateRef.current.seriesPreferences ?? {})[
+          seriesPreferenceStorageKey(activeProfile.id, sid)
+        ] ?? null
+      : null;
+    const mem = sid
+      ? stateRef.current.sourceMemory.find((m) => m.key === `${active.mediaType}:${sid}`) ?? null
+      : null;
+    const guarded = guardAndSortStreams(found, mem);
+    const playable = guarded.filter((s) => Boolean(s.url));
+    // Prefer the series' remembered addon if present
+    const preferredPlayable = pref?.preferredAddonId
+      ? [
+          ...playable.filter((s) => s.addonId === pref.preferredAddonId),
+          ...playable.filter((s) => s.addonId !== pref.preferredAddonId),
+        ]
+      : playable;
+    const best = pickBestPlayableStream(preferredPlayable);
+    setEpisodeSwitchLoadingId(null);
+
+    if (!best) {
+      if (closeOnEpisodeSwitchFailure(reason)) {
+        setPlayback(null);
+      } else {
+        setEpisodeSwitchMissing(ep);
+      }
+      return;
+    }
+
+    consecutiveAutoPlaysRef.current = transition.nextConsecutiveAutoPlays;
+    let nextEp: EpisodeItem | null = null;
+    if (knownEpisodes && knownEpisodes.length > 0) {
+      const ord = orderedPlayerEpisodes(knownEpisodes);
+      const idx = ord.findIndex((e) => e.id === ep.id);
+      nextEp = idx >= 0 && idx + 1 < ord.length ? ord[idx + 1] : null;
+    }
+    const baseTitle = active.title.split(" · S")[0];
+    setEpisodeSwitchMissing(null);
     setPlayback({
-      ...playback,
+      ...active,
       streamId: ep.id,
       episodeId: ep.id,
       episodeLabel: `S${ep.season}E${ep.episode}`,
+      synopsis: ep.overview ?? null,
+      pauseForStillWatching: transition.shouldPauseAndPrompt,
       title: `${baseTitle} · S${ep.season}E${ep.episode}`,
-      nextEpisode: null,
+      nextEpisode: nextEp,
       source: best,
-      allSources: playable,
+      allSources: preferredPlayable,
       resumePositionMs: 0,
     });
+  };
+
+  const handleNextEpisode = async (reason: EpisodeReason = "MANUAL") => {
+    const ep = playbackRef.current?.nextEpisode;
+    if (!ep) return;
+    await handleSwitchEpisode(ep, reason);
   };
 
   if (!loaded) {
@@ -1600,6 +1684,29 @@ export function App() {
           title={playback.title}
           mediaType={playback.mediaType}
           streamId={playback.streamId}
+          seriesId={resolvePlaybackSeriesId(
+            playback.mediaType,
+            playback.seriesId,
+            playback.contentId
+          )}
+          seriesSkipTimingsMap={state.seriesSkipTimings ?? {}}
+          episodeLabel={playback.episodeLabel ?? null}
+          synopsis={playback.synopsis ?? null}
+          nextEpisodeLabel={
+            playback.nextEpisode
+              ? `S${playback.nextEpisode.season}E${playback.nextEpisode.episode}`
+              : null
+          }
+          nextEpisodeTitle={playback.nextEpisode?.title ?? null}
+          pauseForStillWatching={Boolean(playback.pauseForStillWatching)}
+          hideEpisodeSpoilers={Boolean(state.homePrefs.hideEpisodeSpoilers)}
+          episodeProgressItems={profileProgress}
+          episodeSwitchLoadingId={episodeSwitchLoadingId}
+          episodeSwitchMissing={episodeSwitchMissing}
+          onSelectEpisode={(ep, allEps) => void handleSwitchEpisode(ep, "MANUAL", allEps)}
+          onUserInput={() => {
+            consecutiveAutoPlaysRef.current = 0;
+          }}
           initialSource={playback.source}
           allSources={playback.allSources}
           expectedRuntimeMinutes={playback.expectedRuntimeMinutes}
@@ -1663,7 +1770,9 @@ export function App() {
             }));
           }}
           onRecordCodecOutcome={handleRecordCodecOutcome}
-          onNextEpisode={() => void handleNextEpisode()}
+          onNextEpisode={(isAutoPlay) =>
+            void handleNextEpisode(isAutoPlay ? "ENDED" : "MANUAL")
+          }
           onRecordSourceSuccess={(src) =>
             handleRecordSourceSuccess(
               playback.mediaType,

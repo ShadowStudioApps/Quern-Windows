@@ -301,6 +301,36 @@ export interface QuernStrings {
   sessionExpiredTitle: string;
   sessionExpiredDesc: string;
   signInAgainBtn: string;
+  // Batch 3 (Steps 13, 14, Episodes panel, Seek previews)
+  skipIntroBtn: string;
+  skipRecapBtn: string;
+  skipCreditsBtn: string;
+  segmentRecapLabel: string;
+  segmentIntroLabel: string;
+  segmentCreditsLabel: string;
+  segmentMainLabel: string;
+  skipIntroSettingLabel: string;
+  skipIntroSettingDesc: string;
+  introDbLookupLabel: string;
+  introDbLookupDesc: string;
+  skipOutroSettingLabel: string;
+  skipOutroSettingDesc: string;
+  introDbOdblCredit: string;
+  nextEpisodeTitle: string;
+  playNowBtn: string;
+  startingInSec: string;
+  stillWatchingTitle: string;
+  stillWatchingBody: string;
+  keepWatchingBtn: string;
+  stopPlaybackBtn: string;
+  stillWatchingSettingLabel: string;
+  stillWatchingCountLabel: string;
+  episodesCountSuffix: string;
+  pressEscAgainToExit: string;
+  playerEpisodesBtn: string;
+  seekPreviewsLabel: string;
+  seekPreviewsDesc: string;
+  nextEpisodeStreamMissing: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -624,6 +654,35 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     sessionExpiredTitle: "Session expired — enter your password",
     sessionExpiredDesc: "Your local data and unsynced changes are safe. Enter your password to resume syncing.",
     signInAgainBtn: "Sign in again",
+    skipIntroBtn: "Skip Intro",
+    skipRecapBtn: "Skip Recap",
+    skipCreditsBtn: "Skip Credits",
+    segmentRecapLabel: "Recap",
+    segmentIntroLabel: "Intro",
+    segmentCreditsLabel: "Credits",
+    segmentMainLabel: "Main",
+    skipIntroSettingLabel: "Skip Intro",
+    skipIntroSettingDesc: "Shows Skip Intro from chapters, online timings or your own intro mark.",
+    introDbLookupLabel: "Online intro timings (IntroDB)",
+    introDbLookupDesc: "Sends the title's IMDb ID and episode number to introdb.app to find intro and credits times.",
+    skipOutroSettingLabel: "Next episode button",
+    skipOutroSettingDesc: "Shows the next episode button near the end, using credits markers when available.",
+    introDbOdblCredit: "Skip timings: IntroDB (introdb.app), ODbL",
+    nextEpisodeTitle: "Next Episode",
+    playNowBtn: "Play Now",
+    startingInSec: "Starting in {s}s",
+    stillWatchingTitle: "Still watching?",
+    stillWatchingBody: "Playback will stop in {s} s if there is no response.",
+    keepWatchingBtn: "Keep watching",
+    stopPlaybackBtn: "Stop",
+    stillWatchingSettingLabel: "Ask if I'm still watching",
+    stillWatchingCountLabel: "Ask after episodes in a row",
+    episodesCountSuffix: "{n} episodes",
+    pressEscAgainToExit: "Press Esc again to exit",
+    playerEpisodesBtn: "Episodes",
+    seekPreviewsLabel: "Seek preview thumbnails",
+    seekPreviewsDesc: "Show preview thumbnails while scrubbing the timeline.",
+    nextEpisodeStreamMissing: "No automatic stream found for {ep}.",
   },
   ar: {
     brand: "QUERN",
@@ -945,5 +1004,34 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     sessionExpiredTitle: "انتهت صلاحية الجلسة — أدخل كلمة المرور",
     sessionExpiredDesc: "بياناتك المحلية وتعديلاتك غير المتزامنة محفوظة. أدخل كلمة المرور لاستئناف المزامنة.",
     signInAgainBtn: "تسجيل الدخول مجدداً",
+    skipIntroBtn: "تخطي المقدمة",
+    skipRecapBtn: "تخطي الملخص",
+    skipCreditsBtn: "تخطي الشارة",
+    segmentRecapLabel: "الملخص",
+    segmentIntroLabel: "المقدمة",
+    segmentCreditsLabel: "الشارة",
+    segmentMainLabel: "المحتوى",
+    skipIntroSettingLabel: "تخطي المقدمة",
+    skipIntroSettingDesc: "يعرض زر تخطي المقدمة من الفصول أو التوقيتات عبر الإنترنت أو علامتك اليدوية.",
+    introDbLookupLabel: "توقيتات المقدمة عبر الإنترنت (IntroDB)",
+    introDbLookupDesc: "يرسل معرف IMDb ورقم الحلقة إلى introdb.app للعثور على أوقات المقدمة والشارة.",
+    skipOutroSettingLabel: "زر الحلقة التالية",
+    skipOutroSettingDesc: "يظهر زر الحلقة التالية قرب النهاية اعتماداً على توقيت الشارة عند توفره.",
+    introDbOdblCredit: "توقيتات التخطي: IntroDB (introdb.app)، رخصة ODbL",
+    nextEpisodeTitle: "الحلقة التالية",
+    playNowBtn: "تشغيل الآن",
+    startingInSec: "يبدأ خلال {s} ث",
+    stillWatchingTitle: "هل ما زلت تشاهد؟",
+    stillWatchingBody: "سيتوقف التشغيل خلال {s} ثانية في حال عدم الاستجابة.",
+    keepWatchingBtn: "متابعة المشاهدة",
+    stopPlaybackBtn: "إيقاف",
+    stillWatchingSettingLabel: "السؤال إن كنت ما زلت تشاهد",
+    stillWatchingCountLabel: "اسأل بعد عدد الحلقات المتتالية",
+    episodesCountSuffix: "{n} حلقات",
+    pressEscAgainToExit: "اضغط Esc مرة أخرى للخروج",
+    playerEpisodesBtn: "الحلقات",
+    seekPreviewsLabel: "مصغرات المعاينة عند التقديم",
+    seekPreviewsDesc: "عرض صور مصغّرة للمعاينة أثناء التمرير على شريط الوقت.",
+    nextEpisodeStreamMissing: "تعذّر إيجاد مصدر تلقائي للحلقة {ep}.",
   },
 };

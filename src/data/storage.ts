@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { DetectedSkipSegments } from "./skipSegments";
 import { migrateBackgroundKey, resolveThemePreset } from "./themes";
 import {
   AccountSyncResult,
@@ -939,5 +940,77 @@ export async function tmdbCollectionDiscoverOptions(
     });
   } catch {
     return [];
+  }
+}
+
+export interface SeekPreviewCrop {
+  sheetIndex: number;
+  srcLeft: number;
+  srcTop: number;
+  srcWidth: number;
+  srcHeight: number;
+  sheetCols: number;
+  sheetRows: number;
+}
+
+export interface SeekPreviewFrameResult {
+  dataUrl: string;
+  crop: SeekPreviewCrop | null;
+}
+
+export async function fetchSeekPreviewFrame(params: {
+  streamKey: string;
+  streamUrl?: string | null;
+  serverId?: string | null;
+  serverItemId?: string | null;
+  positionMs: number;
+  isPlaying: boolean;
+  bufferedAheadMs: number;
+  codecHint?: string | null;
+}): Promise<SeekPreviewFrameResult | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<SeekPreviewFrameResult | null>("seek_preview_fetch_frame", {
+      streamKey: params.streamKey,
+      streamUrl: params.streamUrl ?? null,
+      serverId: params.serverId ?? null,
+      serverItemId: params.serverItemId ?? null,
+      positionMs: Math.round(params.positionMs),
+      isPlaying: params.isPlaying,
+      bufferedAheadMs: Math.round(params.bufferedAheadMs),
+      codecHint: params.codecHint ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function cancelSeekPreview(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("seek_preview_cancel");
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchIntroDbSegments(params: {
+  imdbId: string;
+  mediaType: string;
+  season?: number | null;
+  episode?: number | null;
+  allowSiblingBorrow?: boolean;
+}): Promise<DetectedSkipSegments | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<DetectedSkipSegments | null>("introdb_fetch_segments", {
+      imdbId: params.imdbId,
+      mediaType: params.mediaType,
+      season: params.season ?? null,
+      episode: params.episode ?? null,
+      allowSiblingBorrow: params.allowSiblingBorrow ?? true,
+    });
+  } catch {
+    return null;
   }
 }

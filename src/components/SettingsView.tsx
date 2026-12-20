@@ -2058,6 +2058,107 @@ export function SettingsView({
                     }
                   />
                 </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.skipIntroSettingLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{strings.skipIntroSettingDesc}</div>
+                  </div>
+                  <Toggle
+                    checked={state.playbackPrefs.skipIntroEnabled !== false}
+                    onChange={(v) =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        playbackPrefs: { ...prev.playbackPrefs, skipIntroEnabled: v },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.introDbLookupLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{strings.introDbLookupDesc}</div>
+                  </div>
+                  <Toggle
+                    checked={state.playbackPrefs.introDbLookupEnabled !== false}
+                    onChange={(v) =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        playbackPrefs: { ...prev.playbackPrefs, introDbLookupEnabled: v },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.skipOutroSettingLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{strings.skipOutroSettingDesc}</div>
+                  </div>
+                  <Toggle
+                    checked={state.playbackPrefs.skipOutroEnabled !== false}
+                    onChange={(v) =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        playbackPrefs: { ...prev.playbackPrefs, skipOutroEnabled: v },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.stillWatchingSettingLabel}</span>
+                  <Toggle
+                    checked={state.playbackPrefs.stillWatchingEnabled !== false}
+                    onChange={(v) =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        playbackPrefs: { ...prev.playbackPrefs, stillWatchingEnabled: v },
+                      }))
+                    }
+                  />
+                </div>
+
+                {state.playbackPrefs.stillWatchingEnabled !== false && (
+                  <div>
+                    <div style={{ fontSize: 13, color: "var(--q-text-muted)", marginBottom: 6 }}>
+                      {strings.stillWatchingCountLabel}
+                    </div>
+                    <div className="q-pill-row">
+                      {[2, 3, 4].map((count) => (
+                        <button
+                          key={count}
+                          className={`q-pill ${(state.playbackPrefs.stillWatchingEpisodes ?? 3) === count ? "active" : ""}`}
+                          onClick={() =>
+                            onUpdateState((prev) => ({
+                              ...prev,
+                              playbackPrefs: { ...prev.playbackPrefs, stillWatchingEpisodes: count },
+                            }))
+                          }
+                        >
+                          {strings.episodesCountSuffix.replace("{n}", String(count))}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.seekPreviewsLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{strings.seekPreviewsDesc}</div>
+                  </div>
+                  <Toggle
+                    checked={state.playbackPrefs.seekPreviewImagesEnabled !== false}
+                    onChange={(v) =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        playbackPrefs: { ...prev.playbackPrefs, seekPreviewImagesEnabled: v },
+                      }))
+                    }
+                  />
+                </div>
               </section>
 
               <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -2476,6 +2577,9 @@ export function SettingsView({
                 </div>
                 <div>
                   <strong>Data Directory:</strong> <code>{runtime.dataDir}</code>
+                </div>
+                <div style={{ marginTop: 6, fontSize: 12.5, color: "var(--q-text-muted)" }}>
+                  {strings.introDbOdblCredit}
                 </div>
               </div>
 

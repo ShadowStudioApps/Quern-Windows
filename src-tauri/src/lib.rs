@@ -2,9 +2,11 @@ mod account;
 mod addons;
 mod crypto;
 mod debrid;
+mod introdb;
 mod mpv_player;
 mod pin;
 mod plugins;
+mod seek_preview;
 mod servers;
 mod stability;
 mod sync;
@@ -169,10 +171,26 @@ pub struct PlaybackPreferences {
     pub preferred_player: String, // "builtin" | "external"
     #[serde(default)]
     pub custom_external_player_path: String,
+    #[serde(default = "default_true")]
+    pub skip_intro_enabled: bool,
+    #[serde(default = "default_true")]
+    pub intro_db_lookup_enabled: bool,
+    #[serde(default = "default_true")]
+    pub skip_outro_enabled: bool,
+    #[serde(default = "default_next_countdown")]
+    pub next_episode_countdown_sec: u32,
+    #[serde(default = "default_true")]
+    pub still_watching_enabled: bool,
+    #[serde(default = "default_still_watching_episodes")]
+    pub still_watching_episodes: u32,
+    #[serde(default = "default_true")]
+    pub seek_preview_images_enabled: bool,
 }
 
 fn default_skip_sec() -> u32 { 10 }
 fn default_true() -> bool { true }
+fn default_next_countdown() -> u32 { 10 }
+fn default_still_watching_episodes() -> u32 { 3 }
 fn default_playback_speed() -> f64 { 1.0 }
 fn default_player_mode() -> String { "builtin".to_string() }
 fn default_card_size() -> String { "standard".to_string() }
@@ -185,6 +203,13 @@ impl Default for PlaybackPreferences {
             default_speed: 1.0,
             preferred_player: default_player_mode(),
             custom_external_player_path: String::new(),
+            skip_intro_enabled: true,
+            intro_db_lookup_enabled: true,
+            skip_outro_enabled: true,
+            next_episode_countdown_sec: default_next_countdown(),
+            still_watching_enabled: true,
+            still_watching_episodes: default_still_watching_episodes(),
+            seek_preview_images_enabled: true,
         }
     }
 }
@@ -353,6 +378,9 @@ pub struct DesktopState {
     /// Local-only per-profile, per-series track & addon preferences (never synced).
     #[serde(default)]
     pub series_preferences: HashMap<String, SeriesPreference>,
+    /// Local-only per-series / per-episode skip timings (never synced).
+    #[serde(default)]
+    pub series_skip_timings: HashMap<String, serde_json::Value>,
 }
 
 impl Default for DesktopState {
@@ -390,6 +418,7 @@ impl Default for DesktopState {
             home_prefs: HomePreferences::default(),
             codec_memory: HashMap::new(),
             series_preferences: HashMap::new(),
+            series_skip_timings: HashMap::new(),
         }
     }
 }
@@ -1260,6 +1289,7 @@ async fn mpv_play(
 
 #[tauri::command]
 fn mpv_stop() {
+    seek_preview::cancel_all();
     stop_mpv();
 }
 
@@ -1306,6 +1336,56 @@ fn mpv_set_sub_track(track_id: Option<i64>) -> Result<(), String> {
 #[tauri::command]
 fn mpv_set_sub_delay(delay_sec: f64) -> Result<(), String> {
     run_ipc_command(json!(["set_property", "sub-delay", delay_sec])).map(|_| ())
+}
+
+#[tauri::command]
+async fn introdb_fetch_segments(
+    imdb_id: String,
+    media_type: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+    allow_sibling_borrow: Option<bool>,
+) -> Option<introdb::DetectedSkipSegments> {
+    introdb::fetch_segments(
+        &imdb_id,
+        &media_type,
+        season,
+        episode,
+        allow_sibling_borrow.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn seek_preview_fetch_frame(
+    app: AppHandle,
+    stream_key: String,
+    stream_url: Option<String>,
+    server_id: Option<String>,
+    server_item_id: Option<String>,
+    position_ms: i64,
+    is_playing: bool,
+    buffered_ahead_ms: i64,
+    codec_hint: Option<String>,
+) -> Option<seek_preview::SeekPreviewFrameResult> {
+    seek_preview::fetch_preview_frame(
+        app,
+        state_dir(),
+        stream_key,
+        stream_url,
+        server_id,
+        server_item_id,
+        position_ms,
+        is_playing,
+        buffered_ahead_ms,
+        codec_hint,
+    )
+    .await
+}
+
+#[tauri::command]
+fn seek_preview_cancel() {
+    seek_preview::cancel_all();
 }
 
 #[tauri::command]
@@ -2131,6 +2211,9 @@ pub fn run() {
             mpv_set_sub_track,
             mpv_set_sub_delay,
             mpv_sync_bounds,
+            introdb_fetch_segments,
+            seek_preview_fetch_frame,
+            seek_preview_cancel,
             open_in_external_player,
             install_plugin_repo,
             refresh_plugin_repos,

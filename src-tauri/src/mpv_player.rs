@@ -41,6 +41,14 @@ pub struct MpvTrackItem {
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct MpvChapterItem {
+    pub start_ms: i64,
+    pub end_ms: Option<i64>,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct MpvStateSnapshot {
     pub active: bool,
     pub current_time: f64,
@@ -56,6 +64,7 @@ pub struct MpvStateSnapshot {
     pub video_height: i64,
     pub audio_tracks: Vec<MpvTrackItem>,
     pub sub_tracks: Vec<MpvTrackItem>,
+    pub chapters: Vec<MpvChapterItem>,
     pub error: Option<String>,
 }
 
@@ -493,6 +502,7 @@ pub fn poll_mpv_state() -> MpvStateSnapshot {
         json!(["get_property", "video-params/h"]),
         json!(["get_property", "track-list"]),
         json!(["get_property", "core-idle"]),
+        json!(["get_property", "chapter-list"]),
     ];
 
     let Ok(res) = send_ipc_commands(&pipe, &queries) else {
@@ -560,6 +570,36 @@ pub fn poll_mpv_state() -> MpvStateSnapshot {
         }
     }
 
+    let mut chapters: Vec<MpvChapterItem> = Vec::new();
+    if let Some(arr) = data(13).as_array() {
+        for item in arr {
+            let Some(start_sec) = item["time"].as_f64() else {
+                continue;
+            };
+            if !start_sec.is_finite() || start_sec < 0.0 {
+                continue;
+            }
+            let title = item["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            chapters.push(MpvChapterItem {
+                start_ms: (start_sec * 1000.0).round() as i64,
+                end_ms: None,
+                title,
+            });
+        }
+        chapters.sort_by_key(|c| c.start_ms);
+        for i in 0..chapters.len() {
+            if let Some(next_start) = chapters.get(i + 1).map(|c| c.start_ms) {
+                if next_start > chapters[i].start_ms {
+                    chapters[i].end_ms = Some(next_start);
+                }
+            }
+        }
+    }
+
     let buffering = paused_for_cache || (!paused && core_idle && !eof_reached) || (duration <= 0.0 && video_width == 0);
 
     MpvStateSnapshot {
@@ -577,6 +617,7 @@ pub fn poll_mpv_state() -> MpvStateSnapshot {
         video_height,
         audio_tracks,
         sub_tracks,
+        chapters,
         error: None,
     }
 }

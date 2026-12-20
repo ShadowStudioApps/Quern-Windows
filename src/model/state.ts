@@ -134,6 +134,12 @@ export interface MpvTrackItem {
   external: boolean;
 }
 
+export interface MpvChapterItem {
+  startMs: number;
+  endMs: number | null;
+  title: string | null;
+}
+
 export interface MpvStateSnapshot {
   active: boolean;
   currentTime: number;
@@ -149,6 +155,7 @@ export interface MpvStateSnapshot {
   videoHeight: number;
   audioTracks: MpvTrackItem[];
   subTracks: MpvTrackItem[];
+  chapters?: MpvChapterItem[];
   error: string | null;
 }
 
@@ -166,6 +173,13 @@ export interface PlaybackPreferences {
   defaultSpeed: number;
   preferredPlayer: "builtin" | "external";
   customExternalPlayerPath: string;
+  skipIntroEnabled?: boolean;
+  introDbLookupEnabled?: boolean;
+  skipOutroEnabled?: boolean;
+  nextEpisodeCountdownSec?: number;
+  stillWatchingEnabled?: boolean;
+  stillWatchingEpisodes?: number;
+  seekPreviewImagesEnabled?: boolean;
 }
 
 export type NavigationStyle = "SIDEBAR_LEFT" | "SIDEBAR_COLLAPSED" | "TOP_BAR";
@@ -299,6 +313,16 @@ export interface DesktopState {
       updatedAt: number;
     }
   >;
+  seriesSkipTimings?: Record<
+    string,
+    {
+      recapStartMs?: number | null;
+      recapEndMs?: number | null;
+      introStartMs?: number | null;
+      introEndMs?: number | null;
+      outroFromEndMs?: number | null;
+    }
+  >;
   lastSyncAt: number;
   subtitlePrefs: SubtitlePreferences;
   playbackPrefs: PlaybackPreferences;
@@ -362,6 +386,13 @@ export const DEFAULT_PLAYBACK_PREFS: PlaybackPreferences = {
   defaultSpeed: 1.0,
   preferredPlayer: "builtin",
   customExternalPlayerPath: "",
+  skipIntroEnabled: true,
+  introDbLookupEnabled: true,
+  skipOutroEnabled: true,
+  nextEpisodeCountdownSec: 10,
+  stillWatchingEnabled: true,
+  stillWatchingEpisodes: 3,
+  seekPreviewImagesEnabled: true,
 };
 
 export const DEFAULT_HOME_PREFS: HomePreferences = {
@@ -407,6 +438,7 @@ export const DEFAULT_DESKTOP_STATE: DesktopState = {
   sourceMemory: [],
   codecMemory: {},
   seriesPreferences: {},
+  seriesSkipTimings: {},
   lastSyncAt: 0,
   subtitlePrefs: DEFAULT_SUBTITLE_PREFS,
   playbackPrefs: DEFAULT_PLAYBACK_PREFS,

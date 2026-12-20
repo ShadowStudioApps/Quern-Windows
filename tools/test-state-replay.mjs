@@ -1,5 +1,27 @@
 import assert from "node:assert/strict";
 import {
+  closeOnEpisodeSwitchFailure,
+  EpisodeChoiceGate,
+  EXIT_CONFIRM_WINDOW_MS,
+  onStillWatchingEpisodeTransition,
+  orderedPlayerEpisodes,
+  resolveBackAction,
+  shouldShowPauseScreen,
+  visibleEpisodesPanel,
+} from "../src/data/playerPolicy.ts";
+import {
+  classifyChaptersToSegments,
+  classifyChapterTitle,
+  computeBorrowedIntro,
+  computeSegmentMarkerFractions,
+  computeSkipSeekTarget,
+  episodeIntroStorageKey,
+  resolveChapterOrSegmentDisplay,
+  resolveEffectiveSegments,
+  siblingEpisodeCandidates,
+  upsertSeriesSkipTimings,
+} from "../src/data/skipSegments.ts";
+import {
   CRYSTAL_THEMES,
   fromStoredTheme,
   migrateBackgroundKey,
@@ -767,3 +789,226 @@ console.log("batch2 fixes F1-F4 tests passed (1/1)");
   assert.equal(migrateBackgroundKey(""), "");
 }
 console.log("themes fix T1-T2 tests passed (1/1)");
+
+// =========================================================================
+// Batch 3 Part A (Step 13): Automatic skip segments, chapters, IntroDB, memory
+// =========================================================================
+{
+  // Chapter title classification EN & AR (bare "شارة" / "تتر" = INTRO)
+  assert.equal(classifyChapterTitle("Previously on Demo Show"), "RECAP");
+  assert.equal(classifyChapterTitle("ملخص الحلقة السابقة"), "RECAP");
+  assert.equal(classifyChapterTitle("Opening Credits"), "INTRO");
+  assert.equal(classifyChapterTitle("OP 1"), "INTRO");
+  assert.equal(classifyChapterTitle("شارة"), "INTRO");
+  assert.equal(classifyChapterTitle("تتر"), "INTRO");
+  assert.equal(classifyChapterTitle("شارة البداية"), "INTRO");
+  assert.equal(classifyChapterTitle("تتر النهاية"), "OUTRO");
+  assert.equal(classifyChapterTitle("End Credits"), "OUTRO");
+  assert.equal(classifyChapterTitle("ED"), "OUTRO");
+  assert.equal(classifyChapterTitle("Chapter 01"), null);
+
+  // Sibling borrowing (max 3 candidates, 2 within ±3s, intro only)
+  assert.deepEqual(siblingEpisodeCandidates(5), [4, 6, 1]);
+  assert.deepEqual(siblingEpisodeCandidates(1), [2, 3]);
+  assert.equal(computeBorrowedIntro([[30_000, 90_000]]), null);
+  assert.equal(computeBorrowedIntro([[30_000, 90_000], [34_000, 90_000]]), null);
+  assert.deepEqual(
+    computeBorrowedIntro([[30_000, 90_000], [32_000, 91_500], [100_000, 160_000]]),
+    [31_000, 90_750]
+  );
+
+  // Priority order: saved per-episode/series > chapters > IntroDB > fallback outro
+  const dur = 24 * 60 * 1000;
+  const chSegs = classifyChaptersToSegments([
+    { startMs: 0, endMs: 25_000, title: "Recap" },
+    { startMs: 25_000, endMs: 85_000, title: "Intro" },
+    { startMs: 1_380_000, endMs: dur, title: "Credits" },
+  ]);
+  const dbSegs = {
+    recapStartMs: 0,
+    recapEndMs: 20_000,
+    introStartMs: 40_000,
+    introEndMs: 90_000,
+    outroStartMs: 1_350_000,
+    outroEndMs: dur,
+    isFallbackOutro: false,
+    noRecap: false,
+    noIntro: false,
+    noOutro: false,
+  };
+  const resolved1 = resolveEffectiveSegments({
+    chapterSegments: chSegs,
+    introDbSegments: dbSegs,
+    mediaType: "series",
+    durationMs: dur,
+    episodeIntroTimings: { introStartMs: 15_000, introEndMs: 75_000 },
+    hasNextEpisode: true,
+  });
+  assert.equal(resolved1.introStartMs, 15_000, "saved episode timing beats chapters");
+  assert.equal(resolved1.recapEndMs, 25_000, "chapters beat IntroDB");
+  assert.equal(resolved1.outroStartMs, 1_380_000, "chapters outro beats IntroDB");
+
+  // Suppression flags suppress IntroDB AND fallback outro
+  const suppressed = resolveEffectiveSegments({
+    chapterSegments: null,
+    introDbSegments: { ...dbSegs, noRecap: true, noIntro: true, noOutro: true },
+    mediaType: "series",
+    durationMs: dur,
+    hasNextEpisode: true,
+  });
+  assert.equal(suppressed.recapStartMs, null);
+  assert.equal(suppressed.introStartMs, null);
+  assert.equal(suppressed.outroStartMs, null, "no_outro suppresses fallback outro");
+
+  // Fallback outro when no real outro and no_outro == false
+  const fallback = resolveEffectiveSegments({
+    chapterSegments: null,
+    introDbSegments: null,
+    mediaType: "series",
+    durationMs: dur,
+    hasNextEpisode: true,
+  });
+  assert.equal(fallback.isFallbackOutro, true);
+  assert.ok(fallback.outroStartMs != null && fallback.outroStartMs > 0);
+
+  // Markers & seek EOF guard
+  const fracs = computeSegmentMarkerFractions(dur, resolved1, [
+    { startMs: 0, endMs: 25_000, title: "Previously" },
+    { startMs: 600_000, endMs: 900_000, title: "Act Two" },
+  ]);
+  assert.ok(fracs.length >= 3);
+  assert.equal(resolveChapterOrSegmentDisplay(650_000, resolved1, [{ startMs: 600_000, endMs: 900_000, title: "Act Two" }])?.customChapterName, "Act Two");
+  assert.equal(computeSkipSeekTarget(dur + 5_000, dur), dur - 2_000);
+
+  // Per-series skip memory store helper (local-only, normalized key)
+  const store = upsertSeriesSkipTimings({}, episodeIntroStorageKey("TT0000001:1:1"), { introStartMs: 10_000, introEndMs: 60_000 });
+  assert.equal(store["intro-episode/tt0000001:1:1"]?.introEndMs, 60_000);
+}
+console.log("skipSegments Part A tests passed (1/1)");
+
+// =========================================================================
+// Batch 3 Part B (Step 14): Countdown, Still Watching, Pause Screen, Layered Esc
+// =========================================================================
+{
+  // Countdown trigger & auto-trigger
+  const t1 = onStillWatchingEpisodeTransition({
+    currentConsecutiveAutoPlays: 0,
+    isAutoPlay: true,
+    enabled: true,
+    threshold: 3,
+  });
+  assert.deepEqual(t1, { nextConsecutiveAutoPlays: 1, shouldPauseAndPrompt: false });
+  const t2 = onStillWatchingEpisodeTransition({
+    currentConsecutiveAutoPlays: 1,
+    isAutoPlay: true,
+    enabled: true,
+    threshold: 3,
+  });
+  assert.deepEqual(t2, { nextConsecutiveAutoPlays: 2, shouldPauseAndPrompt: false });
+  const t3 = onStillWatchingEpisodeTransition({
+    currentConsecutiveAutoPlays: 2,
+    isAutoPlay: true,
+    enabled: true,
+    threshold: 3,
+  });
+  assert.deepEqual(t3, { nextConsecutiveAutoPlays: 0, shouldPauseAndPrompt: true });
+  // Manual episode switch resets counter
+  const manual = onStillWatchingEpisodeTransition({
+    currentConsecutiveAutoPlays: 2,
+    isAutoPlay: false,
+    enabled: true,
+    threshold: 3,
+  });
+  assert.deepEqual(manual, { nextConsecutiveAutoPlays: 0, shouldPauseAndPrompt: false });
+
+  // Pause screen keyed strictly on userPaused + hidden HUD
+  assert.equal(
+    shouldShowPauseScreen({
+      userPaused: true,
+      controlsVisible: false,
+      anyModalOpen: false,
+      seasonCompleteOpen: false,
+      hasDuration: true,
+      hasError: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowPauseScreen({
+      userPaused: false, // seeking / buffering must NEVER flash pause screen
+      controlsVisible: false,
+      anyModalOpen: false,
+      seasonCompleteOpen: false,
+      hasDuration: true,
+      hasError: false,
+    }),
+    false
+  );
+
+  // Layered Esc order & 2.5s double-press window
+  assert.equal(
+    resolveBackAction({ showEpisodes: true, showAudioDialog: true, controlsVisible: true }, null, 1000),
+    "CLOSE_EPISODES"
+  );
+  assert.equal(
+    resolveBackAction({ isSeekPreviewActive: true, showAudioDialog: true, controlsVisible: true }, null, 1000),
+    "CANCEL_SEEK_PREVIEW"
+  );
+  assert.equal(
+    resolveBackAction({ showStillWatchingDialog: true, controlsVisible: true }, null, 1000),
+    "EXIT_FROM_STILL_WATCHING"
+  );
+  assert.equal(
+    resolveBackAction({ showSubtitleDialog: true, controlsVisible: true }, null, 1000),
+    "CLOSE_SUBTITLES"
+  );
+  assert.equal(
+    resolveBackAction({ hasErrorOverlay: true, controlsVisible: true }, null, 1000),
+    "EXIT_PLAYER"
+  );
+  assert.equal(
+    resolveBackAction({ showPlaybackInfo: true, controlsVisible: true }, null, 1000),
+    "CLOSE_PLAYBACK_INFO"
+  );
+  assert.equal(resolveBackAction({ controlsVisible: true }, null, 1000), "HIDE_CONTROLS");
+  assert.equal(resolveBackAction({}, null, 1000), "SHOW_EXIT_CONFIRM_PROMPT");
+  assert.equal(resolveBackAction({}, 1000, 1000 + EXIT_CONFIRM_WINDOW_MS), "EXIT_PLAYER");
+  assert.equal(
+    resolveBackAction({}, 1000, 1000 + EXIT_CONFIRM_WINDOW_MS + 1),
+    "SHOW_EXIT_CONFIRM_PROMPT"
+  );
+}
+console.log("playerPolicy Part B tests passed (1/1)");
+
+// =========================================================================
+// Batch 3 Part C: In-player episodes panel & EpisodeChoiceGate
+// =========================================================================
+{
+  const eps = [
+    { id: "ep2", season: 1, episode: 2 },
+    { id: "ep1", season: 1, episode: 1 },
+    { id: "ep1", season: 1, episode: 1 },
+    { id: "ep3", season: 2, episode: 1 },
+  ];
+  assert.equal(visibleEpisodesPanel("movie", eps), false);
+  assert.equal(visibleEpisodesPanel("series", [eps[0]]), false);
+  assert.equal(visibleEpisodesPanel("series", eps), true);
+  assert.deepEqual(
+    orderedPlayerEpisodes(eps).map((e) => e.id),
+    ["ep1", "ep2", "ep3"]
+  );
+
+  // Stale async episode choice is ignored
+  const gate = new EpisodeChoiceGate();
+  const ticketA = gate.advance();
+  const ticketB = gate.advance();
+  assert.equal(gate.accepts(ticketA, "ep1", "ep1"), false, "stale ticket must be rejected");
+  assert.equal(gate.accepts(ticketB, "ep1", "ep1"), true, "latest ticket accepted");
+  assert.equal(gate.accepts(ticketB, "ep1", "ep2"), false, "mismatched active stream rejected");
+
+  // Failed resolve keeps current session on MANUAL/COUNTDOWN; closes only on ENDED
+  assert.equal(closeOnEpisodeSwitchFailure("MANUAL"), false);
+  assert.equal(closeOnEpisodeSwitchFailure("COUNTDOWN"), false);
+  assert.equal(closeOnEpisodeSwitchFailure("ENDED"), true);
+}
+console.log("playerEpisodes Part C tests passed (1/1)");

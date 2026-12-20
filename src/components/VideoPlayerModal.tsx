@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Hls from "hls.js";
 import {
+  CheckCircle2,
   ExternalLink,
   Gauge,
   Layers,
+  ListVideo,
   Maximize,
   Minimize,
   Pause,
@@ -19,11 +21,17 @@ import {
   X,
 } from "lucide-react";
 import {
+  isFinishedProgress,
   isShortPlaceholderDuration,
   requiredSustainedPlaybackMs,
 } from "../data/sourceStreamGuard";
 import {
+  cancelSeekPreview,
+  fetchIntroDbSegments,
+  fetchSeekPreviewFrame,
+  getMediaDetail,
   getMediaSubtitles,
+  SeekPreviewFrameResult,
   loadSubtitleCues,
   mpvGetState,
   mpvIsAvailable,
@@ -46,18 +54,50 @@ import {
   matchPreferredTrack,
   SeriesPreference,
 } from "../data/seriesPreferences";
+import {
+  EXIT_CONFIRM_WINDOW_MS,
+  orderedPlayerEpisodes,
+  resolveBackAction,
+  shouldShowPauseScreen,
+  STILL_WATCHING_TIMEOUT_SECONDS,
+  visibleEpisodesPanel,
+} from "../data/playerPolicy";
+import { shouldMaskEpisode } from "../data/spoilerShield";
+import {
+  classifyChaptersToSegments,
+  computeSegmentMarkerFractions,
+  computeSkipSeekTarget,
+  DetectedSkipSegments,
+  episodeIntroStorageKey,
+  extractImdbId,
+  isInOutroWindow,
+  isInRange,
+  MediaChapter,
+  normalizeChapters,
+  parseSeasonEpisode,
+  resolveChapterOrSegmentDisplay,
+  resolveEffectiveSegments,
+  SeriesSkipTimings,
+  seriesSkipStorageKey,
+  shouldAutoTriggerNextEpisode,
+  shouldShowSkipIntro,
+  shouldShowSkipOutroCard,
+  shouldShowSkipRecap,
+} from "../data/skipSegments";
 import { QuernStrings } from "../i18n/strings";
 import {
+  EpisodeItem,
   MpvTrackItem,
   PlaybackPreferences,
   StreamSource,
   SubtitleCue,
   SubtitlePreferences,
   SubtitleTrack,
+  WatchProgressItem,
   formatDuration,
 } from "../model/state";
 
-type HudPanel = null | "subtitles" | "sources" | "speed" | "audio";
+type HudPanel = null | "subtitles" | "sources" | "speed" | "audio" | "episodes";
 
 function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -67,6 +107,19 @@ export function VideoPlayerModal({
   title,
   mediaType,
   streamId,
+  seriesId = null,
+  seriesSkipTimingsMap = {},
+  episodeLabel = null,
+  synopsis = null,
+  nextEpisodeLabel = null,
+  nextEpisodeTitle = null,
+  pauseForStillWatching = false,
+  hideEpisodeSpoilers = false,
+  episodeProgressItems = [],
+  episodeSwitchLoadingId = null,
+  episodeSwitchMissing = null,
+  onSelectEpisode,
+  onUserInput,
   initialSource,
   allSources,
   expectedRuntimeMinutes = null,
@@ -90,6 +143,19 @@ export function VideoPlayerModal({
   title: string;
   mediaType: string;
   streamId: string;
+  seriesId?: string | null;
+  seriesSkipTimingsMap?: Record<string, SeriesSkipTimings>;
+  episodeLabel?: string | null;
+  synopsis?: string | null;
+  nextEpisodeLabel?: string | null;
+  nextEpisodeTitle?: string | null;
+  pauseForStillWatching?: boolean;
+  hideEpisodeSpoilers?: boolean;
+  episodeProgressItems?: WatchProgressItem[];
+  episodeSwitchLoadingId?: string | null;
+  episodeSwitchMissing?: EpisodeItem | null;
+  onSelectEpisode?: (ep: EpisodeItem, allEpisodes: EpisodeItem[]) => void;
+  onUserInput?: () => void;
   initialSource: StreamSource;
   allSources: StreamSource[];
   expectedRuntimeMinutes?: number | null;
@@ -104,7 +170,7 @@ export function VideoPlayerModal({
   onSaveSeriesAudioPref?: (lang: string | null, label: string | null) => void;
   onSaveSeriesSubtitlePref?: (disabled: boolean, lang: string | null, label: string | null) => void;
   onRecordCodecOutcome?: (source: StreamSource, succeeded: boolean) => void;
-  onNextEpisode?: () => void;
+  onNextEpisode?: (isAutoPlay?: boolean) => void;
   onRecordSourceSuccess?: (source: StreamSource) => void;
   onUpdateSubtitlePrefs: (patch: Partial<SubtitlePreferences>) => void;
   onSaveProgress: (positionMs: number, durationMs: number) => void;
@@ -147,11 +213,34 @@ export function VideoPlayerModal({
   const [openPanel, setOpenPanel] = useState<HudPanel>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [videoRes, setVideoRes] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [chapters, setChapters] = useState<MediaChapter[]>([]);
+  const [introDbSegments, setIntroDbSegments] = useState<DetectedSkipSegments | null>(null);
+  const [recapDismissed, setRecapDismissed] = useState(false);
+  const [introDismissed, setIntroDismissed] = useState(false);
+  const [userPaused, setUserPaused] = useState(Boolean(pauseForStillWatching));
+  const [nextEpisodeCancelled, setNextEpisodeCancelled] = useState(false);
+  const [nextCountdown, setNextCountdown] = useState(
+    Math.max(3, Math.min(30, playbackPrefs.nextEpisodeCountdownSec ?? 10))
+  );
+  const nextEpisodeTriggeredRef = useRef(false);
+  const [showStillWatching, setShowStillWatching] = useState(Boolean(pauseForStillWatching));
+  const [stillWatchingLeft, setStillWatchingLeft] = useState(STILL_WATCHING_TIMEOUT_SECONDS);
+  const lastExitPromptAtRef = useRef<number | null>(null);
+  const [showExitPill, setShowExitPill] = useState(false);
+  const exitPillTimerRef = useRef<number | null>(null);
+  const [clockText, setClockText] = useState(() =>
+    new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  );
+  const [seriesEpisodes, setSeriesEpisodes] = useState<EpisodeItem[]>([]);
+  const [selectedEpSeason, setSelectedEpSeason] = useState<number>(1);
 
   // Timeline hover preview & scrubbing
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPct, setHoverPct] = useState<number>(0);
   const [scrubbing, setScrubbing] = useState(false);
+  const [previewFrame, setPreviewFrame] = useState<SeekPreviewFrameResult | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+  const previewReqSeqRef = useRef(0);
 
   // Subtitles state (External Stremio / Local SRT+VTT + Embedded MKV tracks from mpv)
   const [subTracks, setSubTracks] = useState<SubtitleTrack[]>([]);
@@ -455,6 +544,15 @@ export function VideoPlayerModal({
           setBufferedEnd(snap.bufferedEnd);
           setPlaying(!snap.paused);
           setBuffering(snap.buffering);
+          if (Array.isArray(snap.chapters) && snap.chapters.length > 0) {
+            setChapters((prev) =>
+              prev.length === snap.chapters!.length &&
+              prev[0]?.startMs === snap.chapters![0]?.startMs &&
+              prev[0]?.title === snap.chapters![0]?.title
+                ? prev
+                : normalizeChapters(snap.chapters!)
+            );
+          }
           if (snap.videoWidth > 0 && snap.videoHeight > 0) {
             setVideoRes({ w: snap.videoWidth, h: snap.videoHeight });
             if (!firstFrameLoggedRef.current) {
@@ -518,8 +616,13 @@ export function VideoPlayerModal({
             if (snap.duration > 10) {
               onSaveProgress(Math.round(snap.duration * 1000), Math.round(snap.duration * 1000));
             }
-            if (playbackPrefs.autoPlayNextEpisode && hasNextEpisode && onNextEpisode) {
-              onNextEpisode();
+            if (
+              playbackPrefs.autoPlayNextEpisode &&
+              hasNextEpisode &&
+              !nextEpisodeCancelled &&
+              onNextEpisode
+            ) {
+              onNextEpisode(true);
             } else if (mediaType !== "series") {
               // v1.12.0: Movie ending saves finished progress and returns cleanly to Details
               handleClose();
@@ -641,18 +744,25 @@ export function VideoPlayerModal({
   }, [engineMode, volume, muted]);
 
   const togglePlay = useCallback(() => {
+    onUserInput?.();
     if (engineMode === "mpv") {
       const nextPaused = playing;
+      setUserPaused(nextPaused);
       setPlaying(!nextPaused);
       void mpvSetPause(nextPaused).catch(() => {});
     } else {
       const v = videoRef.current;
       if (!v) return;
-      if (v.paused) void v.play();
-      else v.pause();
+      if (v.paused) {
+        setUserPaused(false);
+        void v.play();
+      } else {
+        setUserPaused(true);
+        v.pause();
+      }
     }
     bumpHud();
-  }, [engineMode, playing, bumpHud]);
+  }, [engineMode, playing, bumpHud, onUserInput]);
 
   const seekBy = useCallback(
     (delta: number) => {
@@ -699,6 +809,8 @@ export function VideoPlayerModal({
   }, []);
 
   const handleClose = useCallback(() => {
+    void cancelSeekPreview();
+    if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
     // v1.12.0: Back/Escape always saves progress (if valid) and exits player cleanly in every state
     const { cur, dur } = latestPosRef.current;
     if (cur > 2 && dur > 10 && !shortRejectedRef.current) {
@@ -762,13 +874,67 @@ export function VideoPlayerModal({
     };
   }, []);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (B4: layered Esc policy matching Android PlayerBackPolicy)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (openPanel) setOpenPanel(null);
-        else handleClose();
-      } else if (e.key === " ") {
+        e.preventDefault();
+        const now = Date.now();
+        const action = resolveBackAction(
+          {
+            showEpisodes: openPanel === "episodes",
+            showStillWatchingDialog: showStillWatching,
+            showSourcesDialog: openPanel === "sources",
+            showAudioDialog: openPanel === "audio",
+            showSubtitleDialog: openPanel === "subtitles",
+            showSpeedDialog: openPanel === "speed",
+            hasErrorOverlay: Boolean(errorMsg),
+            showEndOfSeasonCard: seasonCompleteOpen,
+            showPlaybackInfo,
+            controlsVisible: hudVisible,
+          },
+          lastExitPromptAtRef.current,
+          now
+        );
+        switch (action) {
+          case "CLOSE_EPISODES":
+            setOpenPanel(null);
+            break;
+          case "EXIT_FROM_STILL_WATCHING":
+            setShowStillWatching(false);
+            handleClose();
+            break;
+          case "CLOSE_SOURCES":
+          case "CLOSE_AUDIO":
+          case "CLOSE_SUBTITLES":
+          case "CLOSE_SPEED":
+            setOpenPanel(null);
+            break;
+          case "CLOSE_PLAYBACK_INFO":
+            setShowPlaybackInfo(false);
+            break;
+          case "HIDE_CONTROLS":
+            setHudVisible(false);
+            break;
+          case "SHOW_EXIT_CONFIRM_PROMPT":
+            lastExitPromptAtRef.current = now;
+            setShowExitPill(true);
+            if (exitPillTimerRef.current) window.clearTimeout(exitPillTimerRef.current);
+            exitPillTimerRef.current = window.setTimeout(() => {
+              setShowExitPill(false);
+            }, EXIT_CONFIRM_WINDOW_MS);
+            break;
+          case "EXIT_PLAYER":
+          default:
+            lastExitPromptAtRef.current = null;
+            setShowExitPill(false);
+            handleClose();
+            break;
+        }
+        return;
+      }
+      onUserInput?.();
+      if (e.key === " ") {
         e.preventDefault();
         togglePlay();
       } else if (e.key === "ArrowRight") {
@@ -801,7 +967,240 @@ export function VideoPlayerModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [openPanel, handleClose, togglePlay, seekBy, playbackPrefs.skipStepSec, toggleFullscreen, bumpHud]);
+  }, [
+    openPanel,
+    showStillWatching,
+    errorMsg,
+    seasonCompleteOpen,
+    showPlaybackInfo,
+    hudVisible,
+    handleClose,
+    togglePlay,
+    seekBy,
+    playbackPrefs.skipStepSec,
+    toggleFullscreen,
+    bumpHud,
+    onUserInput,
+  ]);
+
+  // Part C: Load series episodes lazily for the in-player Episodes panel
+  useEffect(() => {
+    setSeriesEpisodes([]);
+    if (mediaType.toLowerCase() === "movie" || !seriesId) return;
+    let cancelled = false;
+    void getMediaDetail("series", seriesId)
+      .then((detail) => {
+        if (!cancelled && Array.isArray(detail.episodes) && detail.episodes.length > 0) {
+          const ordered = orderedPlayerEpisodes(detail.episodes);
+          setSeriesEpisodes(ordered);
+          const cur = ordered.find((e) => e.id === streamId);
+          setSelectedEpSeason(cur ? cur.season : ordered[0].season);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaType, seriesId]);
+
+  const showEpisodesButton = visibleEpisodesPanel(mediaType, seriesEpisodes);
+  const seasonNumbers = useMemo(
+    () => Array.from(new Set(seriesEpisodes.map((e) => e.season))).sort((a, b) => a - b),
+    [seriesEpisodes]
+  );
+  const watchedEpSet = useMemo(() => {
+    const out = new Set<string>();
+    for (const p of episodeProgressItems) {
+      if (isFinishedProgress(p.positionMs, p.durationMs)) {
+        if (p.episodeId) out.add(p.episodeId);
+        out.add(p.contentId);
+      }
+    }
+    return out;
+  }, [episodeProgressItems]);
+  const epProgressFractionById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of episodeProgressItems) {
+      if (p.durationMs > 0) {
+        const frac = Math.max(0, Math.min(1, p.positionMs / p.durationMs));
+        if (p.episodeId) map.set(p.episodeId, frac);
+        map.set(p.contentId, frac);
+      }
+    }
+    return map;
+  }, [episodeProgressItems]);
+
+  // Reset per-episode skip state & fetch IntroDB once per episode when enabled
+  useEffect(() => {
+    setChapters([]);
+    setIntroDbSegments(null);
+    setRecapDismissed(false);
+    setIntroDismissed(false);
+    if (playbackPrefs.introDbLookupEnabled === false) return;
+    const imdb = extractImdbId(seriesId, streamId);
+    if (!imdb) return;
+    const se = mediaType.toLowerCase() === "movie" ? null : parseSeasonEpisode(streamId, seriesId ?? streamId, title);
+    if (mediaType.toLowerCase() !== "movie" && !se) return;
+    let cancelled = false;
+    void fetchIntroDbSegments({
+      imdbId: imdb,
+      mediaType,
+      season: se?.season ?? null,
+      episode: se?.episode ?? null,
+      allowSiblingBorrow: true,
+    }).then((res) => {
+      if (!cancelled && res) setIntroDbSegments(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [seriesId, streamId, mediaType, title, playbackPrefs.introDbLookupEnabled]);
+
+  const chapterSegments = useMemo(
+    () => (chapters.length > 0 ? classifyChaptersToSegments(chapters) : null),
+    [chapters]
+  );
+
+  const effectiveSegments = useMemo(() => {
+    const epKey = episodeIntroStorageKey(streamId);
+    const serKey = seriesId ? seriesSkipStorageKey(seriesId) : "";
+    const episodeIntroTimings = seriesSkipTimingsMap[epKey] ?? null;
+    const seriesIntroTimings = serKey ? seriesSkipTimingsMap[serKey] ?? null : null;
+    return resolveEffectiveSegments({
+      chapterSegments,
+      introDbSegments,
+      mediaType,
+      durationMs: Math.round(duration * 1000),
+      episodeIntroTimings,
+      seriesIntroTimings,
+      hasNextEpisode,
+    });
+  }, [chapterSegments, introDbSegments, mediaType, duration, seriesSkipTimingsMap, streamId, seriesId, hasNextEpisode]);
+
+  const segmentMarkerFractions = useMemo(
+    () => computeSegmentMarkerFractions(Math.round(duration * 1000), effectiveSegments, chapters),
+    [duration, effectiveSegments, chapters]
+  );
+
+  const activeSegmentDisplay = useMemo(
+    () =>
+      duration > 0
+        ? resolveChapterOrSegmentDisplay(Math.round(currentTime * 1000), effectiveSegments, chapters)
+        : null,
+    [duration, currentTime, effectiveSegments, chapters]
+  );
+
+  const posMs = Math.round(currentTime * 1000);
+  const durMs = Math.round(duration * 1000);
+  const skipIntroEnabled = playbackPrefs.skipIntroEnabled !== false;
+  const skipOutroEnabled = playbackPrefs.skipOutroEnabled !== false;
+  const hasBlockingSkipModal = Boolean(openPanel) || seasonCompleteOpen || showStillWatching;
+  const showSkipRecap = shouldShowSkipRecap({
+    skipIntroEnabled,
+    isPlaying: !errorMsg && duration > 0,
+    recapDismissed,
+    inRecapWindow: isInRange(posMs, effectiveSegments.recapStartMs, effectiveSegments.recapEndMs),
+    hasBlockingModal: hasBlockingSkipModal,
+  });
+  const showSkipIntro = shouldShowSkipIntro({
+    skipIntroEnabled,
+    isPlaying: !errorMsg && duration > 0,
+    introDismissed,
+    showingSkipRecap: showSkipRecap,
+    inIntroWindow: isInRange(posMs, effectiveSegments.introStartMs, effectiveSegments.introEndMs),
+    hasBlockingModal: hasBlockingSkipModal,
+  });
+  const inOutroWindow = isInOutroWindow(posMs, effectiveSegments.outroStartMs, effectiveSegments.outroEndMs);
+  const showNextEpisodeCard = shouldShowSkipOutroCard({
+    hasNextEpisode,
+    skipOutroEnabled,
+    finishEpisodeAndStop: false,
+    inOutroWindow,
+    nextEpisodeCancelled,
+    hasBlockingModal: hasBlockingSkipModal || Boolean(errorMsg),
+  });
+  const showPauseOverlay = shouldShowPauseScreen({
+    userPaused,
+    controlsVisible: hudVisible,
+    anyModalOpen: Boolean(openPanel) || showStillWatching || showPlaybackInfo,
+    seasonCompleteOpen,
+    hasDuration: duration > 0,
+    hasError: Boolean(errorMsg),
+  });
+
+  // Reset B1/B2 per episode
+  useEffect(() => {
+    setNextEpisodeCancelled(false);
+    nextEpisodeTriggeredRef.current = false;
+    setNextCountdown(Math.max(3, Math.min(30, playbackPrefs.nextEpisodeCountdownSec ?? 10)));
+    setShowStillWatching(Boolean(pauseForStillWatching));
+    setUserPaused(Boolean(pauseForStillWatching));
+    setStillWatchingLeft(STILL_WATCHING_TIMEOUT_SECONDS);
+    if (pauseForStillWatching) {
+      setPlaying(false);
+      if (engineMode === "mpv") {
+        void mpvSetPause(true).catch(() => {});
+      } else {
+        videoRef.current?.pause();
+      }
+    }
+  }, [streamId, pauseForStillWatching, playbackPrefs.nextEpisodeCountdownSec, engineMode]);
+
+  // B1: Next Episode countdown tick & auto-advance
+  useEffect(() => {
+    if (!showNextEpisodeCard || !playbackPrefs.autoPlayNextEpisode || userPaused) return;
+    if (
+      shouldAutoTriggerNextEpisode({
+        showNextEpisodeCard,
+        autoPlayNext: playbackPrefs.autoPlayNextEpisode,
+        finishEpisodeAndStop: false,
+        nextEpisodeCancelled,
+        nextEpisodeTriggered: nextEpisodeTriggeredRef.current,
+        countdownRemaining: nextCountdown,
+      })
+    ) {
+      nextEpisodeTriggeredRef.current = true;
+      onNextEpisode?.(true);
+      return;
+    }
+    const t = window.setTimeout(() => setNextCountdown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [
+    showNextEpisodeCard,
+    playbackPrefs.autoPlayNextEpisode,
+    userPaused,
+    nextEpisodeCancelled,
+    nextCountdown,
+    onNextEpisode,
+  ]);
+
+  // B2: Still watching 60s auto-stop countdown
+  useEffect(() => {
+    if (!showStillWatching) return;
+    if (stillWatchingLeft <= 0) {
+      setShowStillWatching(false);
+      handleClose();
+      return;
+    }
+    const t = window.setTimeout(() => setStillWatchingLeft((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [showStillWatching, stillWatchingLeft, handleClose]);
+
+  // B3: Keep pause-screen clock fresh
+  useEffect(() => {
+    if (!showPauseOverlay) return;
+    const refresh = () =>
+      setClockText(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+    refresh();
+    const id = window.setInterval(refresh, 15_000);
+    return () => window.clearInterval(id);
+  }, [showPauseOverlay]);
+
+  useEffect(() => {
+    return () => {
+      if (exitPillTimerRef.current) window.clearTimeout(exitPillTimerRef.current);
+    };
+  }, []);
 
   // Active subtitle cue(s) at currentTime - subDelaySec
   const activeCueText = useMemo(() => {
@@ -810,6 +1209,72 @@ export function VideoPlayerModal({
     const hits = cues.filter((c) => t >= c.startSec && t <= c.endSec);
     return hits.map((h) => h.text).join("\n");
   }, [cues, currentTime, subDelaySec]);
+
+  // D1/D2: Debounced seek preview thumbnails (cancelled on leave/scrub end/unmount)
+  useEffect(() => {
+    if (previewTimerRef.current) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    if (
+      hoverTime === null ||
+      duration <= 0 ||
+      playbackPrefs.seekPreviewImagesEnabled === false ||
+      Boolean(errorMsg)
+    ) {
+      setPreviewFrame(null);
+      void cancelSeekPreview();
+      return;
+    }
+    const seq = ++previewReqSeqRef.current;
+    const targetMs = Math.round(hoverTime * 1000);
+    const bufferedAheadMs = Math.round(Math.max(0, bufferedEnd - currentTime) * 1000);
+    const isSrv = streamId.startsWith("srv:");
+    const srvParts = isSrv ? streamId.split(":") : [];
+    const serverId = srvParts.length >= 3 ? srvParts[1] : null;
+    const serverItemId = srvParts.length >= 3 ? srvParts.slice(2).join(":") : null;
+    const codecHint = `${currentSource.title ?? ""} ${currentSource.filename ?? ""} ${currentSource.description ?? ""}`;
+
+    previewTimerRef.current = window.setTimeout(() => {
+      void fetchSeekPreviewFrame({
+        streamKey: streamId,
+        streamUrl: isSrv ? null : currentSource.url ?? null,
+        serverId,
+        serverItemId,
+        positionMs: targetMs,
+        isPlaying: !userPaused,
+        bufferedAheadMs,
+        codecHint,
+      }).then((res) => {
+        if (previewReqSeqRef.current === seq) {
+          setPreviewFrame(res);
+        }
+      });
+    }, 250);
+
+    return () => {
+      if (previewTimerRef.current) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+    };
+  }, [
+    hoverTime,
+    duration,
+    playbackPrefs.seekPreviewImagesEnabled,
+    errorMsg,
+    bufferedEnd,
+    currentTime,
+    streamId,
+    currentSource,
+    userPaused,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      void cancelSeekPreview();
+    };
+  }, []);
 
   // Timeline scrub handlers
   const calcTimeFromClientX = (clientX: number): { sec: number; pct: number } => {
@@ -1180,6 +1645,18 @@ export function VideoPlayerModal({
       >
         {/* Interactive Cinema Timeline */}
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          {activeSegmentDisplay && (
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--q-accent)", letterSpacing: 0.3 }}>
+              {activeSegmentDisplay.customChapterName ??
+                (activeSegmentDisplay.label === "RECAP"
+                  ? strings.segmentRecapLabel
+                  : activeSegmentDisplay.label === "INTRO"
+                  ? strings.segmentIntroLabel
+                  : activeSegmentDisplay.label === "CREDITS"
+                  ? strings.segmentCreditsLabel
+                  : strings.segmentMainLabel)}
+            </div>
+          )}
           <div
             ref={timelineRef}
             onPointerDown={handleTimelinePointerDown}
@@ -1194,25 +1671,78 @@ export function VideoPlayerModal({
               cursor: "pointer",
             }}
           >
-            {/* Hover Timestamp Tooltip */}
+            {/* Hover Preview Thumbnail & Timestamp Tooltip */}
             {hoverTime !== null && duration > 0 && (
               <div
                 style={{
                   position: "absolute",
                   bottom: 24,
-                  left: `${Math.max(4, Math.min(96, hoverPct))}%`,
+                  left: `${Math.max(8, Math.min(92, hoverPct))}%`,
                   transform: "translateX(-50%)",
-                  padding: "4px 9px",
-                  borderRadius: 7,
-                  background: "rgba(12,15,24,0.95)",
-                  border: "1px solid rgba(255,255,255,0.22)",
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: "#fff",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 6,
                   pointerEvents: "none",
                 }}
               >
-                {formatDuration(hoverTime)}
+                {previewFrame && (
+                  <div
+                    style={{
+                      width: 160,
+                      height: 90,
+                      borderRadius: 8,
+                      overflow: "hidden",
+                      border: "1px solid rgba(255,255,255,0.28)",
+                      background: "#05070c",
+                      boxShadow: "0 10px 26px rgba(0,0,0,0.6)",
+                    }}
+                  >
+                    {previewFrame.crop ? (
+                      <div
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          backgroundImage: `url(${previewFrame.dataUrl})`,
+                          backgroundSize: `${previewFrame.crop.sheetCols * 100}% ${previewFrame.crop.sheetRows * 100}%`,
+                          backgroundPosition: `${
+                            previewFrame.crop.sheetCols > 1
+                              ? (previewFrame.crop.srcLeft /
+                                  ((previewFrame.crop.sheetCols - 1) * previewFrame.crop.srcWidth)) *
+                                100
+                              : 0
+                          }% ${
+                            previewFrame.crop.sheetRows > 1
+                              ? (previewFrame.crop.srcTop /
+                                  ((previewFrame.crop.sheetRows - 1) * previewFrame.crop.srcHeight)) *
+                                100
+                              : 0
+                          }%`,
+                          backgroundRepeat: "no-repeat",
+                        }}
+                      />
+                    ) : (
+                      <img
+                        src={previewFrame.dataUrl}
+                        alt=""
+                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                      />
+                    )}
+                  </div>
+                )}
+                <div
+                  style={{
+                    padding: "4px 9px",
+                    borderRadius: 7,
+                    background: "rgba(12,15,24,0.95)",
+                    border: "1px solid rgba(255,255,255,0.22)",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: "#fff",
+                  }}
+                >
+                  {formatDuration(hoverTime)}
+                </div>
               </div>
             )}
 
@@ -1248,6 +1778,21 @@ export function VideoPlayerModal({
                   background: "linear-gradient(90deg, #e2e8f0, #ffffff)",
                 }}
               />
+              {/* Chapter & Skip Segment Ticks */}
+              {segmentMarkerFractions.map((frac) => (
+                <div
+                  key={frac.toFixed(5)}
+                  style={{
+                    position: "absolute",
+                    insetBlock: 0,
+                    left: `${frac * 100}%`,
+                    width: 2,
+                    background: "rgba(255,255,255,0.88)",
+                    transform: "translateX(-1px)",
+                    pointerEvents: "none",
+                  }}
+                />
+              ))}
             </div>
 
             {/* Scrubber Thumb */}
@@ -1324,7 +1869,7 @@ export function VideoPlayerModal({
             </button>
 
             {hasNextEpisode && onNextEpisode && (
-              <button className="q-btn" style={{ padding: "8px 13px" }} onClick={onNextEpisode}>
+              <button className="q-btn" style={{ padding: "8px 13px" }} onClick={() => onNextEpisode(false)}>
                 <SkipForward size={15} />
                 <span style={{ fontSize: 12.5 }}>{strings.nextEpisodeBtn}</span>
               </button>
@@ -1384,6 +1929,21 @@ export function VideoPlayerModal({
               <Gauge size={15} />
               <span style={{ fontSize: 12.5 }}>{speed}x</span>
             </button>
+
+            {showEpisodesButton && (
+              <button
+                className={`q-btn ${openPanel === "episodes" ? "primary" : ""}`}
+                style={{ padding: "8px 13px" }}
+                onClick={() => {
+                  const cur = seriesEpisodes.find((e) => e.id === streamId);
+                  if (cur) setSelectedEpSeason(cur.season);
+                  setOpenPanel((p) => (p === "episodes" ? null : "episodes"));
+                }}
+              >
+                <ListVideo size={15} />
+                <span style={{ fontSize: 12.5 }}>{strings.playerEpisodesBtn}</span>
+              </button>
+            )}
 
             {allSources.length > 1 && (
               <button
@@ -1754,6 +2314,466 @@ export function VideoPlayerModal({
           </div>
         </div>
       )}
+      {/* Skip Recap / Skip Intro Floating Pill */}
+      {(showSkipRecap || showSkipIntro) && (
+        <div
+          style={{
+            position: "absolute",
+            insetInlineEnd: 28,
+            bottom: hudVisible ? 156 : 48,
+            zIndex: 55,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            transition: "bottom 180ms ease",
+          }}
+        >
+          <button
+            className="q-btn primary"
+            style={{ padding: "10px 18px", fontWeight: 700, boxShadow: "0 8px 24px rgba(0,0,0,0.45)" }}
+            onClick={() => {
+              const targetEnd = showSkipRecap
+                ? effectiveSegments.recapEndMs
+                : effectiveSegments.introEndMs;
+              if (targetEnd != null) {
+                const targetSec = computeSkipSeekTarget(targetEnd, durMs) / 1000;
+                seekToAbs(targetSec);
+              }
+              if (showSkipRecap) setRecapDismissed(true);
+              else setIntroDismissed(true);
+            }}
+          >
+            <SkipForward size={15} />
+            <span>{showSkipRecap ? strings.skipRecapBtn : strings.skipIntroBtn}</span>
+          </button>
+          <button
+            className="q-btn"
+            style={{ padding: "10px 10px" }}
+            aria-label="Dismiss"
+            onClick={() => {
+              if (showSkipRecap) setRecapDismissed(true);
+              else setIntroDismissed(true);
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* Skip Credits / Fallback Next Episode Pill (superseded by B1 countdown card) */}
+      {!showSkipRecap && !showSkipIntro && skipOutroEnabled && !hasNextEpisode && !hasBlockingSkipModal && !errorMsg && inOutroWindow && !effectiveSegments.isFallbackOutro && effectiveSegments.outroEndMs != null && (
+        <div
+          style={{
+            position: "absolute",
+            insetInlineEnd: 28,
+            bottom: hudVisible ? 156 : 48,
+            zIndex: 55,
+          }}
+        >
+          <button
+            className="q-btn primary"
+            style={{ padding: "10px 18px", fontWeight: 700 }}
+            onClick={() => seekToAbs(computeSkipSeekTarget(effectiveSegments.outroEndMs!, durMs) / 1000)}
+          >
+            <SkipForward size={15} />
+            <span>{strings.skipCreditsBtn}</span>
+          </button>
+        </div>
+      )}
+
+      {/* B1: Next Episode Countdown Card */}
+      {showNextEpisodeCard && !showSkipRecap && !showSkipIntro && (
+        <div
+          style={{
+            position: "absolute",
+            insetInlineEnd: 28,
+            bottom: hudVisible ? 156 : 48,
+            zIndex: 58,
+            width: "min(360px, 90vw)",
+            padding: "16px 18px",
+            borderRadius: 16,
+            background: "rgba(10,14,24,0.92)",
+            backdropFilter: "blur(14px)",
+            border: "1px solid rgba(255,255,255,0.16)",
+            boxShadow: "0 14px 36px rgba(0,0,0,0.55)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+            transition: "bottom 180ms ease",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "var(--q-accent)", letterSpacing: 0.4 }}>
+              {strings.nextEpisodeTitle}
+              {nextEpisodeLabel ? ` · ${nextEpisodeLabel}` : ""}
+            </span>
+            {playbackPrefs.autoPlayNextEpisode && (
+              <span style={{ fontSize: 12, color: "#cbd5e1", fontVariantNumeric: "tabular-nums" }}>
+                {strings.startingInSec.replace("{s}", String(nextCountdown))}
+              </span>
+            )}
+          </div>
+          {nextEpisodeTitle && (
+            <div style={{ fontSize: 14.5, fontWeight: 700, color: "#fff" }}>{nextEpisodeTitle}</div>
+          )}
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <button
+              className="q-btn"
+              onClick={() => {
+                onUserInput?.();
+                setNextEpisodeCancelled(true);
+              }}
+            >
+              {strings.cancelBtn}
+            </button>
+            <button
+              className="q-btn primary"
+              onClick={() => {
+                onUserInput?.();
+                nextEpisodeTriggeredRef.current = true;
+                onNextEpisode?.(false);
+              }}
+            >
+              <Play size={14} fill="currentColor" />
+              <span>{strings.playNowBtn}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* B2: Still Watching? Prompt */}
+      {showStillWatching && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 82,
+            background: "rgba(5,7,12,0.82)",
+            backdropFilter: "blur(8px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 24,
+          }}
+        >
+          <div
+            style={{
+              width: "min(440px, 100%)",
+              background: "rgba(15,20,32,0.96)",
+              border: "1px solid rgba(255,255,255,0.16)",
+              borderRadius: 18,
+              padding: "26px 28px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 14,
+              textAlign: "center",
+            }}
+          >
+            <h3 className="q-serif-title" style={{ margin: 0, fontSize: 24, color: "#fff" }}>
+              {strings.stillWatchingTitle}
+            </h3>
+            <p style={{ margin: 0, fontSize: 13.5, color: "#cbd5e1", lineHeight: 1.6 }}>
+              {strings.stillWatchingBody.replace("{s}", String(stillWatchingLeft))}
+            </p>
+            <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+              <button className="q-btn" onClick={handleClose}>
+                {strings.stopPlaybackBtn}
+              </button>
+              <button
+                className="q-btn primary"
+                onClick={() => {
+                  onUserInput?.();
+                  setShowStillWatching(false);
+                  setUserPaused(false);
+                  setPlaying(true);
+                  if (engineMode === "mpv") {
+                    void mpvSetPause(false).catch(() => {});
+                  } else {
+                    void videoRef.current?.play();
+                  }
+                }}
+              >
+                {strings.keepWatchingBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* B3: Pause Screen Overlay (keyed on userPaused, never flashes during seeks) */}
+      {showPauseOverlay && (
+        <div
+          onClick={togglePlay}
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 42,
+            background: "linear-gradient(180deg, rgba(4,6,12,0.52) 0%, rgba(4,6,12,0.22) 45%, rgba(4,6,12,0.86) 100%)",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+            padding: "42px 52px",
+            cursor: "pointer",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <div
+              style={{
+                fontSize: 28,
+                fontWeight: 600,
+                color: "rgba(255,255,255,0.88)",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {clockText}
+            </div>
+          </div>
+          <div style={{ maxWidth: 680, display: "flex", flexDirection: "column", gap: 10 }}>
+            <span
+              style={{
+                alignSelf: "flex-start",
+                padding: "4px 10px",
+                borderRadius: 6,
+                background: "rgba(255,255,255,0.14)",
+                fontSize: 11,
+                fontWeight: 800,
+                letterSpacing: 1.5,
+                textTransform: "uppercase",
+                color: "var(--q-accent)",
+              }}
+            >
+              PAUSED
+            </span>
+            <h2 className="q-serif-title" style={{ margin: 0, fontSize: 38, color: "#fff", lineHeight: 1.12 }}>
+              {title}
+            </h2>
+            {episodeLabel && (
+              <div style={{ fontSize: 15, fontWeight: 700, color: "#e2e8f0" }}>{episodeLabel}</div>
+            )}
+            {synopsis && (
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: 14.5,
+                  lineHeight: 1.65,
+                  color: "rgba(226,232,240,0.88)",
+                  display: "-webkit-box",
+                  WebkitLineClamp: 3,
+                  WebkitBoxOrient: "vertical",
+                  overflow: "hidden",
+                }}
+              >
+                {synopsis}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* B4: Double-Esc Exit Confirmation Pill */}
+      {showExitPill && (
+        <div
+          style={{
+            position: "absolute",
+            top: 28,
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 90,
+            padding: "10px 18px",
+            borderRadius: 999,
+            background: "rgba(10,14,24,0.92)",
+            border: "1px solid rgba(255,255,255,0.22)",
+            color: "#fff",
+            fontSize: 13.5,
+            fontWeight: 700,
+            boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
+            pointerEvents: "none",
+          }}
+        >
+          {strings.pressEscAgainToExit}
+        </div>
+      )}
+
+      {/* Part C: In-Player Episodes Panel */}
+      {openPanel === "episodes" && (
+        <div
+          className="q-modal-backdrop"
+          style={{ justifyContent: "flex-end", padding: 0, alignItems: "stretch" }}
+          onClick={() => setOpenPanel(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(440px, 94vw)",
+              height: "100%",
+              background: "rgba(12,16,26,0.97)",
+              borderInlineStart: "1px solid rgba(255,255,255,0.12)",
+              display: "flex",
+              flexDirection: "column",
+              padding: "20px 18px",
+              gap: 12,
+              overflow: "hidden",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <h3 className="q-serif-title" style={{ margin: 0, fontSize: 22, color: "#fff" }}>
+                {strings.playerEpisodesBtn}
+              </h3>
+              <button className="q-btn" style={{ padding: 7 }} onClick={() => setOpenPanel(null)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            {seasonNumbers.length > 1 && (
+              <div className="q-pill-row" style={{ flexWrap: "nowrap", overflowX: "auto", paddingBottom: 4 }}>
+                {seasonNumbers.map((sn) => (
+                  <button
+                    key={sn}
+                    className={`q-pill ${selectedEpSeason === sn ? "active" : ""}`}
+                    onClick={() => setSelectedEpSeason(sn)}
+                  >
+                    {strings.seasonPrefix} {sn}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {episodeSwitchMissing && (
+              <div
+                style={{
+                  padding: "8px 12px",
+                  borderRadius: 10,
+                  background: "rgba(239,68,68,0.18)",
+                  border: "1px solid rgba(248,113,113,0.4)",
+                  color: "#fecaca",
+                  fontSize: 12.5,
+                }}
+              >
+                {strings.nextEpisodeStreamMissing.replace(
+                  "{ep}",
+                  `S${episodeSwitchMissing.season}E${episodeSwitchMissing.episode}`
+                )}
+              </div>
+            )}
+
+            <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
+              {seriesEpisodes
+                .filter((ep) => ep.season === selectedEpSeason)
+                .map((ep) => {
+                  const isCurrent = ep.id === streamId;
+                  const isWatched = watchedEpSet.has(ep.id);
+                  const masked = shouldMaskEpisode(hideEpisodeSpoilers, ep.id, watchedEpSet);
+                  const isLoading = episodeSwitchLoadingId === ep.id;
+                  const frac = epProgressFractionById.get(ep.id) ?? 0;
+                  return (
+                    <button
+                      key={ep.id}
+                      onClick={() => {
+                        if (isCurrent) {
+                          setOpenPanel(null);
+                          return;
+                        }
+                        onUserInput?.();
+                        onSelectEpisode?.(ep, seriesEpisodes);
+                      }}
+                      disabled={isLoading}
+                      style={{
+                        position: "relative",
+                        display: "flex",
+                        gap: 12,
+                        padding: 10,
+                        borderRadius: 12,
+                        textAlign: "start",
+                        background: isCurrent
+                          ? "rgba(255,255,255,0.14)"
+                          : "rgba(255,255,255,0.04)",
+                        border: isCurrent
+                          ? "1px solid var(--q-accent)"
+                          : "1px solid rgba(255,255,255,0.08)",
+                        cursor: isLoading ? "wait" : "pointer",
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: "relative",
+                          width: 112,
+                          height: 64,
+                          borderRadius: 8,
+                          overflow: "hidden",
+                          flexShrink: 0,
+                          background: "rgba(255,255,255,0.08)",
+                        }}
+                      >
+                        {ep.thumbnail && !masked && (
+                          <img
+                            src={ep.thumbnail}
+                            alt=""
+                            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                          />
+                        )}
+                        {frac > 0 && (
+                          <div
+                            style={{
+                              position: "absolute",
+                              insetInlineStart: 0,
+                              bottom: 0,
+                              height: 3,
+                              width: `${Math.round(frac * 100)}%`,
+                              background: "var(--q-accent)",
+                            }}
+                          />
+                        )}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--q-accent)" }}>
+                            E{ep.episode}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 13.5,
+                              fontWeight: 700,
+                              color: "#fff",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {masked ? `S${ep.season}E${ep.episode}` : ep.title}
+                          </span>
+                          {isWatched && (
+                            <CheckCircle2 size={14} color="#34d399" style={{ flexShrink: 0 }} />
+                          )}
+                        </div>
+                        {!masked && ep.overview && (
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              color: "#94a3b8",
+                              lineHeight: 1.4,
+                              display: "-webkit-box",
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: "vertical",
+                              overflow: "hidden",
+                            }}
+                          >
+                            {ep.overview}
+                          </div>
+                        )}
+                        {isLoading && (
+                          <div style={{ fontSize: 11, color: "var(--q-accent)" }}>
+                            {strings.loadingSources}
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {seasonCompleteOpen && (
         <div
           style={{

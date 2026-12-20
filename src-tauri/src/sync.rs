@@ -951,6 +951,10 @@ pub fn build_settings_desktop_payload(state: &DesktopState, prev_raw: Option<&Va
     values.insert("pluginsEnabled".into(), json!(state.plugins_enabled));
     values.insert("subtitlePrefs".into(), json!(state.subtitle_prefs));
     values.insert("playbackPrefs".into(), json!(state.playback_prefs));
+    values.insert(
+        "seekPreviewImagesEnabled".into(),
+        json!(state.playback_prefs.seek_preview_images_enabled),
+    );
     values.insert("homePrefs".into(), json!(state.home_prefs));
     root.insert("formatVersion".into(), json!(1));
     root.insert("values".into(), Value::Object(values));
@@ -1901,6 +1905,9 @@ pub fn apply_settings_desktop(obj: &Value, state: &mut DesktopState) {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
     {
         state.playback_prefs = pp;
+    }
+    if let Some(spv) = vals.get("seekPreviewImagesEnabled").and_then(|v| v.as_bool()) {
+        state.playback_prefs.seek_preview_images_enabled = spv;
     }
     if let Some(hp) = vals
         .get("homePrefs")
