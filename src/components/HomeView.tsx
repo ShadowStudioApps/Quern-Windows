@@ -19,6 +19,10 @@ import {
   latestContinueWatchingCards,
   resolveHeroResumeState,
 } from "../data/continueWatching";
+import {
+  isMovieWatched,
+  watchedMovieIdsFromRecords,
+} from "../data/detailsPolicy";
 import { isFinishedProgress } from "../data/sourceStreamGuard";
 import { QuernStrings } from "../i18n/strings";
 import {
@@ -154,6 +158,11 @@ export function HomeView({
 
   const progressByTitleKey = useMemo(
     () => buildProgressByTitleKey(continueWatching),
+    [continueWatching]
+  );
+
+  const watchedMovieIds = useMemo(
+    () => watchedMovieIdsFromRecords(continueWatching),
     [continueWatching]
   );
 
@@ -572,6 +581,7 @@ export function HomeView({
           showRating={homePrefs.showPosterRatings}
           showLabels={homePrefs.showPosterLabels}
           isLandscape={homePrefs.cardShape === "landscape"}
+          watchedMovieIds={watchedMovieIds}
           onFocusMedia={(item) => {
             if (!folderById.has(item.id)) setFocusedHero(item);
           }}
@@ -599,6 +609,7 @@ function CatalogRowCarousel({
   showRating,
   showLabels,
   isLandscape,
+  watchedMovieIds,
   onFocusMedia,
   onSelectMedia,
   onBrowseWebdav,
@@ -611,6 +622,7 @@ function CatalogRowCarousel({
   showRating: boolean;
   showLabels: boolean;
   isLandscape: boolean;
+  watchedMovieIds: Set<string>;
   onFocusMedia: (item: MediaItem) => void;
   onSelectMedia: (item: MediaItem) => void;
   onBrowseWebdav?: (serverId: string, serverName: string) => void;
@@ -668,6 +680,7 @@ function CatalogRowCarousel({
             showRating={showRating}
             showLabels={showLabels}
             useBackdrop={isLandscape}
+            watched={isMovieWatched(item, watchedMovieIds)}
             onFocus={() => onFocusMedia(item)}
             onClick={() => onSelectMedia(item)}
           />
@@ -685,6 +698,7 @@ export function PosterCard({
   showRating = true,
   showLabels = true,
   useBackdrop = false,
+  watched = false,
   onFocus,
   onClick,
 }: {
@@ -695,6 +709,7 @@ export function PosterCard({
   showRating?: boolean;
   showLabels?: boolean;
   useBackdrop?: boolean;
+  watched?: boolean;
   onFocus?: () => void;
   onClick: () => void;
 }) {
@@ -778,6 +793,29 @@ export function PosterCard({
             }}
           >
             ★ {item.rating}
+          </span>
+        )}
+        {watched && item.mediaType === "movie" && (
+          <span
+            aria-label="Watched"
+            style={{
+              position: "absolute",
+              top: 8,
+              insetInlineStart: 8,
+              width: 24,
+              height: 24,
+              borderRadius: 999,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontSize: 12,
+              fontWeight: 800,
+              background: "rgba(34,197,94,0.92)",
+              color: "#052e16",
+              boxShadow: "0 2px 8px rgba(0,0,0,0.45)",
+            }}
+          >
+            ✓
           </span>
         )}
       </div>

@@ -21,6 +21,29 @@ import {
   planHomeRowBatches,
 } from "./data/continueWatching";
 import {
+  buildNextUpProgress,
+  effectiveStremioType,
+  filterSeriesWatchHistory,
+  isMovieWatched,
+  movieMarkTargetIds,
+  popDetailsBackStack,
+  pushDetailsBackStack,
+  resolveNextUpAfterManualMark,
+  todayIsoDate,
+  watchedEpisodeIdsForProfile,
+  watchedMovieIdsFromRecords,
+} from "./data/detailsPolicy";
+import { isLastEpisodeOfSeason } from "./data/spoilerShield";
+import { extractCodecTags, recordCodecStat } from "./data/honestSource";
+import {
+  mergeSeriesAudioPref,
+  mergeSeriesPreferredAddon,
+  mergeSeriesSubtitlePref,
+  removeSeriesPreferencesForProfile,
+  resolvePlaybackSeriesId,
+  seriesPreferenceStorageKey,
+} from "./data/seriesPreferences";
+import {
   effectiveStartPositionMs,
   guardAndSortStreams,
   isFinishedProgress,
@@ -82,6 +105,8 @@ import {
 
 interface ActivePlayback {
   contentId: string;
+  /** F1: Explicit parent series ID (Details item id or continueWatchingTitleId(cw)); never an episode id. */
+  seriesId?: string | null;
   mediaType: string;
   streamId: string;
   title: string;
@@ -137,6 +162,7 @@ export function App() {
   const [loadingHome, setLoadingHome] = useState(false);
   const homeLoadGenRef = useRef(0);
   const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(null);
+  const detailsBackStackRef = useRef<MediaItem[]>([]);
   const [playback, setPlayback] = useState<ActivePlayback | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -552,6 +578,11 @@ export function App() {
     [state.progress, activeProfile.id]
   );
 
+  const watchedMovieIds = useMemo(
+    () => watchedMovieIdsFromRecords(profileProgress, activeProfile.id),
+    [profileProgress, activeProfile.id]
+  );
+
   const playDirectDavItem = useCallback(
     async (itemId: string, title: string) => {
       try {
@@ -590,9 +621,223 @@ export function App() {
         void playDirectDavItem(item.id, item.title);
         return;
       }
+      detailsBackStackRef.current = [];
       setSelectedMedia(item);
     },
     [playDirectDavItem]
+  );
+
+  const handleOpenRelatedMedia = useCallback(
+    (next: MediaItem) => {
+      if (next.id.startsWith("dav:")) {
+        void playDirectDavItem(next.id, next.title);
+        return;
+      }
+      setSelectedMedia((cur) => {
+        if (cur) {
+          detailsBackStackRef.current = pushDetailsBackStack(detailsBackStackRef.current, cur);
+        }
+        return next;
+      });
+    },
+    [playDirectDavItem]
+  );
+
+  const handleDetailsBack = useCallback(() => {
+    const { entry, rest } = popDetailsBackStack(detailsBackStackRef.current);
+    detailsBackStackRef.current = rest;
+    setSelectedMedia(entry);
+  }, []);
+
+  const handleToggleMovieWatched = useCallback(
+    (target: MediaItem, markWatched: boolean) => {
+      const profileId = activeProfile.id;
+      const ids = movieMarkTargetIds(target);
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      if (markWatched) {
+        const now = Date.now();
+        const effType = effectiveStremioType(target);
+        const entries: WatchProgressItem[] = ids.map((cid) => ({
+          profileId,
+          contentId: cid,
+          title: target.title,
+          mediaType: effType,
+          posterUrl: target.posterUrl,
+          backdropUrl: target.backdropUrl,
+          positionMs: MANUAL_WATCHED_DURATION_MS,
+          durationMs: MANUAL_WATCHED_DURATION_MS,
+          episodeId: null,
+          episodeLabel: null,
+          updatedAt: now,
+        }));
+        updateState((prev) => ({
+          ...prev,
+          progress: [
+            ...entries,
+            ...prev.progress.filter((p) => !(p.profileId === profileId && idSet.has(p.contentId))),
+          ],
+        }));
+      } else {
+        updateState(
+          (prev) => ({
+            ...prev,
+            progress: prev.progress.filter(
+              (p) => !(p.profileId === profileId && idSet.has(p.contentId))
+            ),
+          }),
+          () => {
+            void recordProgressDeletions(ids.map((cid) => [profileId, cid]));
+          }
+        );
+      }
+    },
+    [activeProfile.id, updateState]
+  );
+
+  const handleToggleEpisodeWatched = useCallback(
+    (target: MediaItem, ep: EpisodeItem, markWatched: boolean, allEpisodes: EpisodeItem[]) => {
+      const profileId = activeProfile.id;
+      const cid = ep.id.trim();
+      if (!cid) return;
+      if (markWatched) {
+        const now = Date.now();
+        const effType = effectiveStremioType(target);
+        const allProfProg = stateRef.current.progress.filter((p) => p.profileId === profileId);
+        const priorSeriesHistory = filterSeriesWatchHistory(allProfProg, target);
+        const entry: WatchProgressItem = {
+          profileId,
+          contentId: cid,
+          title: target.title,
+          mediaType: effType,
+          posterUrl: target.posterUrl,
+          backdropUrl: target.backdropUrl,
+          positionMs: MANUAL_WATCHED_DURATION_MS,
+          durationMs: MANUAL_WATCHED_DURATION_MS,
+          episodeId: cid,
+          episodeLabel: `S${ep.season}E${ep.episode} · ${ep.title}`,
+          updatedAt: now,
+        };
+        const updatedWatched = watchedEpisodeIdsForProfile(profileId, allProfProg);
+        updatedWatched.add(ep.id);
+        const nextUp = resolveNextUpAfterManualMark(
+          allEpisodes,
+          priorSeriesHistory,
+          updatedWatched,
+          ep,
+          todayIsoDate(now)
+        );
+        const nextUpEntry = nextUp
+          ? buildNextUpProgress(
+              profileId,
+              target,
+              nextUp.targetEpisode,
+              nextUp.existingProgress,
+              now + 1
+            )
+          : null;
+        const replaceIds = new Set<string>([cid]);
+        const toInsert: WatchProgressItem[] = [entry];
+        if (nextUpEntry) {
+          replaceIds.add(nextUpEntry.contentId);
+          toInsert.unshift(nextUpEntry);
+        }
+        updateState((prev) => ({
+          ...prev,
+          progress: [
+            ...toInsert,
+            ...prev.progress.filter(
+              (p) => !(p.profileId === profileId && replaceIds.has(p.contentId))
+            ),
+          ],
+        }));
+      } else {
+        updateState(
+          (prev) => ({
+            ...prev,
+            progress: prev.progress.filter((p) => !(p.profileId === profileId && p.contentId === cid)),
+          }),
+          () => {
+            void recordProgressDeletions([[profileId, cid]]);
+          }
+        );
+      }
+    },
+    [activeProfile.id, updateState]
+  );
+
+  const handleToggleSeasonWatched = useCallback(
+    (target: MediaItem, eps: EpisodeItem[], markWatched: boolean, allEpisodes: EpisodeItem[]) => {
+      const profileId = activeProfile.id;
+      if (eps.length === 0) return;
+      const idSet = new Set(eps.map((e) => e.id));
+      if (markWatched) {
+        const baseNow = Date.now();
+        const effType = effectiveStremioType(target);
+        const allProfProg = stateRef.current.progress.filter((p) => p.profileId === profileId);
+        const priorSeriesHistory = filterSeriesWatchHistory(allProfProg, target);
+        const entries: WatchProgressItem[] = eps.map((ep, idx) => ({
+          profileId,
+          contentId: ep.id,
+          title: target.title,
+          mediaType: effType,
+          posterUrl: target.posterUrl,
+          backdropUrl: target.backdropUrl,
+          positionMs: MANUAL_WATCHED_DURATION_MS,
+          durationMs: MANUAL_WATCHED_DURATION_MS,
+          episodeId: ep.id,
+          episodeLabel: `S${ep.season}E${ep.episode} · ${ep.title}`,
+          updatedAt: baseNow + idx,
+        }));
+        const lastTs = baseNow + eps.length - 1;
+        const updatedWatched = watchedEpisodeIdsForProfile(profileId, allProfProg);
+        for (const ep of eps) updatedWatched.add(ep.id);
+        const nextUp = resolveNextUpAfterManualMark(
+          allEpisodes,
+          priorSeriesHistory,
+          updatedWatched,
+          eps[eps.length - 1],
+          todayIsoDate(baseNow)
+        );
+        const nextUpEntry = nextUp
+          ? buildNextUpProgress(
+              profileId,
+              target,
+              nextUp.targetEpisode,
+              nextUp.existingProgress,
+              lastTs + 1
+            )
+          : null;
+        const replaceIds = new Set<string>(idSet);
+        const toInsert: WatchProgressItem[] = [...entries];
+        if (nextUpEntry) {
+          replaceIds.add(nextUpEntry.contentId);
+          toInsert.unshift(nextUpEntry);
+        }
+        updateState((prev) => ({
+          ...prev,
+          progress: [
+            ...toInsert,
+            ...prev.progress.filter(
+              (p) => !(p.profileId === profileId && replaceIds.has(p.contentId))
+            ),
+          ],
+        }));
+      } else {
+        updateState(
+          (prev) => ({
+            ...prev,
+            progress: prev.progress.filter(
+              (p) => !(p.profileId === profileId && idSet.has(p.contentId))
+            ),
+          }),
+          () => {
+            void recordProgressDeletions(eps.map((ep) => [profileId, ep.id]));
+          }
+        );
+      }
+    },
+    [activeProfile.id, updateState]
   );
 
   const runSearch = async () => {
@@ -641,6 +886,23 @@ export function App() {
     [updateState]
   );
 
+  const handleRecordCodecOutcome = useCallback(
+    (source: StreamSource, succeeded: boolean) => {
+      const tags = extractCodecTags(source);
+      if (tags.size === 0) return;
+      const computed = recordCodecStat(stateRef.current.codecMemory ?? {}, source, succeeded);
+      const targets: Record<string, { successes: number; failures: number; lastUpdatedAt: number }> = {};
+      for (const tag of tags) {
+        if (computed[tag]) targets[tag] = computed[tag];
+      }
+      updateState((prev) => ({
+        ...prev,
+        codecMemory: { ...(prev.codecMemory ?? {}), ...targets },
+      }));
+    },
+    [updateState]
+  );
+
   const handleRecordSourceSuccess = useCallback(
     (mediaType: string, contentId: string, source: StreamSource) => {
       if (source.suspectPlaceholder || isTextPlaceholder(source.title, source.description)) return;
@@ -651,12 +913,44 @@ export function App() {
         lastTitle: source.title,
         updatedAt: Date.now(),
       };
+      const seriesKey =
+        mediaType === "series"
+          ? seriesPreferenceStorageKey(activeProfile.id, contentId)
+          : null;
+      const mergedSeriesPref = seriesKey
+        ? mergeSeriesPreferredAddon(
+            (stateRef.current.seriesPreferences ?? {})[seriesKey],
+            source.addonId
+          )
+        : null;
+      const codecTags = extractCodecTags(source);
+      const codecComputed =
+        codecTags.size > 0
+          ? recordCodecStat(stateRef.current.codecMemory ?? {}, source, true)
+          : null;
+      const codecTargets: Record<string, { successes: number; failures: number; lastUpdatedAt: number }> = {};
+      if (codecComputed) {
+        for (const tag of codecTags) {
+          if (codecComputed[tag]) codecTargets[tag] = codecComputed[tag];
+        }
+      }
       updateState((prev) => ({
         ...prev,
         sourceMemory: upsertSourceMemory(prev.sourceMemory, entry, 100),
+        ...(seriesKey && mergedSeriesPref
+          ? {
+              seriesPreferences: {
+                ...(prev.seriesPreferences ?? {}),
+                [seriesKey]: mergedSeriesPref,
+              },
+            }
+          : {}),
+        ...(codecTags.size > 0
+          ? { codecMemory: { ...(prev.codecMemory ?? {}), ...codecTargets } }
+          : {}),
       }));
     },
-    [updateState]
+    [activeProfile.id, updateState]
   );
 
   const handleRemoveContinueWatching = useCallback(
@@ -762,6 +1056,7 @@ export function App() {
       if (best) {
         setPlayback({
           contentId: targetContentId,
+          seriesId: cw.mediaType === "series" ? detailItem.id : null,
           mediaType: cw.mediaType,
           streamId: targetStreamId,
           title: targetEpisodeLabel ? `${cw.title} · ${targetEpisodeLabel}` : cw.title,
@@ -850,6 +1145,7 @@ export function App() {
               setPickerOpen(false);
               // v1.12.0: choosing the same profile no longer resets the tab or closes Details
               if (changed) {
+                detailsBackStackRef.current = [];
                 setSelectedMedia(null);
                 setTab("home");
               }
@@ -887,6 +1183,10 @@ export function App() {
                   profiles: remaining,
                   activeProfileId:
                     s.activeProfileId === profileId ? remaining[0].id : s.activeProfileId,
+                  seriesPreferences: removeSeriesPreferencesForProfile(
+                    s.seriesPreferences ?? {},
+                    profileId
+                  ),
                 };
               });
             }}
@@ -942,16 +1242,29 @@ export function App() {
             {selectedMedia ? (
               <DetailView
                 item={selectedMedia}
+                activeProfileId={activeProfile.id}
+                profileProgress={profileProgress}
                 isFavorite={profileFavorites.some((f) => f.contentId === selectedMedia.id)}
                 savedProgress={profileProgress.find((p) => p.contentId === selectedMedia.id) ?? null}
                 playbackPrefs={state.playbackPrefs}
                 pluginsEnabled={state.pluginsEnabled}
                 pluginRepos={state.pluginRepos}
                 safeModeActive={safeMode.safeModeActive}
+                hideEpisodeSpoilers={Boolean(state.homePrefs.hideEpisodeSpoilers)}
+                isArabic={state.language === "ar"}
                 sourceMemory={state.sourceMemory}
+                codecMemory={state.codecMemory ?? {}}
+                seriesPreference={
+                  selectedMedia.mediaType === "series"
+                    ? (state.seriesPreferences ?? {})[
+                        seriesPreferenceStorageKey(activeProfile.id, selectedMedia.id)
+                      ] ?? null
+                    : null
+                }
                 strings={strings}
                 externalPlayerLabel={runtime.detectedExternalPlayer}
-                onBack={() => setSelectedMedia(null)}
+                onBack={handleDetailsBack}
+                onOpenRelatedMedia={handleOpenRelatedMedia}
                 onToggleFavorite={() => {
                   const profileId = activeProfile.id;
                   const media = selectedMedia;
@@ -997,6 +1310,9 @@ export function App() {
                     }
                   );
                 }}
+                onToggleMovieWatched={handleToggleMovieWatched}
+                onToggleEpisodeWatched={handleToggleEpisodeWatched}
+                onToggleSeasonWatched={handleToggleSeasonWatched}
                 onPluginOutcome={handlePluginOutcome}
                 onPlaySource={({
                   source,
@@ -1011,6 +1327,7 @@ export function App() {
                 }) => {
                   setPlayback({
                     contentId: selectedMedia.id,
+                    seriesId: selectedMedia.mediaType === "series" ? selectedMedia.id : null,
                     mediaType: selectedMedia.mediaType,
                     streamId,
                     title,
@@ -1096,6 +1413,7 @@ export function App() {
                         item={item}
                         showRating={state.homePrefs.showPosterRatings}
                         showLabels={state.homePrefs.showPosterLabels}
+                        watched={isMovieWatched(item, watchedMovieIds)}
                         onClick={() => handleSelectMediaItem(item)}
                       />
                     ))}
@@ -1139,8 +1457,11 @@ export function App() {
                               }}
                               showRating={state.homePrefs.showPosterRatings}
                               showLabels={state.homePrefs.showPosterLabels}
+                              watched={
+                                fav.mediaType === "movie" && watchedMovieIds.has(fav.contentId)
+                              }
                               onClick={() =>
-                                setSelectedMedia({
+                                handleSelectMediaItem({
                                   id: fav.contentId,
                                   mediaType: fav.mediaType,
                                   title: fav.title,
@@ -1261,9 +1582,68 @@ export function App() {
           strings={strings}
           externalPlayerLabel={runtime.detectedExternalPlayer}
           hasNextEpisode={Boolean(playback.nextEpisode)}
+          isLastSeasonEpisode={isLastEpisodeOfSeason(
+            playback.mediaType,
+            playback.nextEpisode
+          )}
+          seriesPreference={(() => {
+            const sid = resolvePlaybackSeriesId(
+              playback.mediaType,
+              playback.seriesId,
+              playback.contentId
+            );
+            return sid
+              ? (state.seriesPreferences ?? {})[
+                  seriesPreferenceStorageKey(activeProfile.id, sid)
+                ] ?? null
+              : null;
+          })()}
+          onSaveSeriesAudioPref={(lang, label) => {
+            const sid = resolvePlaybackSeriesId(
+              playback.mediaType,
+              playback.seriesId,
+              playback.contentId
+            );
+            if (!sid) return;
+            const k = seriesPreferenceStorageKey(activeProfile.id, sid);
+            const merged = mergeSeriesAudioPref(
+              (stateRef.current.seriesPreferences ?? {})[k],
+              lang,
+              label
+            );
+            updateState((prev) => ({
+              ...prev,
+              seriesPreferences: { ...(prev.seriesPreferences ?? {}), [k]: merged },
+            }));
+          }}
+          onSaveSeriesSubtitlePref={(disabled, lang, label) => {
+            const sid = resolvePlaybackSeriesId(
+              playback.mediaType,
+              playback.seriesId,
+              playback.contentId
+            );
+            if (!sid) return;
+            const k = seriesPreferenceStorageKey(activeProfile.id, sid);
+            const merged = mergeSeriesSubtitlePref(
+              (stateRef.current.seriesPreferences ?? {})[k],
+              disabled,
+              lang,
+              label
+            );
+            updateState((prev) => ({
+              ...prev,
+              seriesPreferences: { ...(prev.seriesPreferences ?? {}), [k]: merged },
+            }));
+          }}
+          onRecordCodecOutcome={handleRecordCodecOutcome}
           onNextEpisode={() => void handleNextEpisode()}
           onRecordSourceSuccess={(src) =>
-            handleRecordSourceSuccess(playback.mediaType, playback.contentId, src)
+            handleRecordSourceSuccess(
+              playback.mediaType,
+              resolvePlaybackSeriesId(playback.mediaType, playback.seriesId, playback.contentId) ??
+                playback.contentId,
+              src
+            )
           }
           onUpdateSubtitlePrefs={(patch) =>
             updateState((s) => ({

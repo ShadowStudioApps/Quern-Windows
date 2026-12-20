@@ -54,6 +54,8 @@ export interface MediaItem {
   rating: string | null;
   description: string | null;
   genres: string[];
+  imdbId?: string | null;
+  rawType?: string | null;
 }
 
 export interface CatalogRow {
@@ -87,6 +89,9 @@ export interface MediaDetail {
   description: string | null;
   genres: string[];
   cast: string[];
+  trailerUrl?: string | null;
+  imdbId?: string | null;
+  rawType?: string | null;
   episodes: EpisodeItem[];
 }
 
@@ -180,6 +185,7 @@ export interface HomePreferences {
   cardCorner: CardCornerPreset;
   continueWatchingSort: ContinueWatchingSort;
   continueWatchingAction: ContinueWatchingAction;
+  hideEpisodeSpoilers?: boolean;
 }
 
 export interface CollectionFolder {
@@ -280,6 +286,19 @@ export interface DesktopState {
   favorites: FavoriteItem[];
   progress: WatchProgressItem[];
   sourceMemory: SourceMemoryEntry[];
+  codecMemory?: Record<string, { successes: number; failures: number; lastUpdatedAt: number }>;
+  seriesPreferences?: Record<
+    string,
+    {
+      audioLanguage?: string | null;
+      audioLabel?: string | null;
+      subtitleLanguage?: string | null;
+      subtitleLabel?: string | null;
+      subtitlesDisabled?: boolean | null;
+      preferredAddonId?: string | null;
+      updatedAt: number;
+    }
+  >;
   lastSyncAt: number;
   subtitlePrefs: SubtitlePreferences;
   playbackPrefs: PlaybackPreferences;
@@ -354,6 +373,7 @@ export const DEFAULT_HOME_PREFS: HomePreferences = {
   cardCorner: "rounded",
   continueWatchingSort: "recent",
   continueWatchingAction: "open_details",
+  hideEpisodeSpoilers: false,
 };
 
 export const DEFAULT_DESKTOP_STATE: DesktopState = {
@@ -384,6 +404,8 @@ export const DEFAULT_DESKTOP_STATE: DesktopState = {
   favorites: [],
   progress: [],
   sourceMemory: [],
+  codecMemory: {},
+  seriesPreferences: {},
   lastSyncAt: 0,
   subtitlePrefs: DEFAULT_SUBTITLE_PREFS,
   playbackPrefs: DEFAULT_PLAYBACK_PREFS,

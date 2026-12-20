@@ -61,6 +61,10 @@ pub struct MediaItem {
     pub rating: Option<String>,
     pub description: Option<String>,
     pub genres: Vec<String>,
+    #[serde(default)]
+    pub imdb_id: Option<String>,
+    #[serde(default)]
+    pub raw_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +104,12 @@ pub struct MediaDetail {
     pub description: Option<String>,
     pub genres: Vec<String>,
     pub cast: Vec<String>,
+    #[serde(default)]
+    pub trailer_url: Option<String>,
+    #[serde(default)]
+    pub imdb_id: Option<String>,
+    #[serde(default)]
+    pub raw_type: Option<String>,
     pub episodes: Vec<EpisodeItem>,
 }
 
@@ -298,6 +308,20 @@ fn parse_meta_item(v: &Value, fallback_type: &str) -> Option<MediaItem> {
         .map(|a| a.iter().filter_map(|g| g.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
 
+    let imdb_id = v["imdb_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            if id.starts_with("tt") {
+                Some(id.split(':').next().unwrap_or(&id).to_string())
+            } else {
+                None
+            }
+        });
+    let raw_type = custom_raw_type(&media_type);
+
     Some(MediaItem {
         id,
         media_type,
@@ -309,7 +333,20 @@ fn parse_meta_item(v: &Value, fallback_type: &str) -> Option<MediaItem> {
         rating,
         description: v["description"].as_str().map(|s| s.to_string()),
         genres,
+        imdb_id,
+        raw_type,
     })
+}
+
+fn custom_raw_type(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "movie" | "series" | "tv" | "channel" | "other" => None,
+        _ => Some(trimmed.to_string()),
+    }
 }
 
 pub const MANIFEST_REFRESH_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
@@ -543,6 +580,38 @@ pub async fn search_addons(
     out
 }
 
+fn extract_stremio_trailer_url(meta: &Value) -> Option<String> {
+    if let Some(arr) = meta["trailers"].as_array() {
+        for t in arr {
+            let source = t["source"].as_str().map(str::trim).unwrap_or("");
+            let ttype = t["type"].as_str().unwrap_or("").to_ascii_lowercase();
+            if !source.is_empty() && (ttype == "trailer" || ttype.is_empty()) {
+                if source.starts_with("https://") || source.starts_with("http://") {
+                    return Some(source.to_string());
+                }
+                if source
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return Some(format!("https://www.youtube.com/watch?v={source}"));
+                }
+            }
+        }
+    }
+    if let Some(arr) = meta["trailerStreams"].as_array() {
+        for s in arr {
+            if let Some(yt) = s["ytId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            {
+                return Some(format!("https://www.youtube.com/watch?v={yt}"));
+            }
+        }
+    }
+    None
+}
+
 pub async fn fetch_meta_detail(
     client: &Client,
     addons: &[InstalledAddon],
@@ -621,6 +690,20 @@ pub async fn fetch_meta_detail(
                             .as_array()
                             .map(|a| a.iter().take(8).filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
                             .unwrap_or_default(),
+                        trailer_url: extract_stremio_trailer_url(meta),
+                        imdb_id: meta["imdb_id"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .or_else(|| {
+                                if id.starts_with("tt") {
+                                    Some(id.split(':').next().unwrap_or(id).to_string())
+                                } else {
+                                    None
+                                }
+                            }),
+                        raw_type: custom_raw_type(media_type),
                         episodes,
                     });
                 }

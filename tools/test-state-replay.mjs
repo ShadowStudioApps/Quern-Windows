@@ -403,3 +403,297 @@ function makeProg(overrides) {
 }
 
 console.log("continueWatching & homeBatch tests passed (5/5)");
+
+// --- Step 10 (Part A) Details enrichment policy tests ---
+import {
+  DETAILS_BACK_STACK_MAX_DEPTH,
+  buildNextUpProgress,
+  effectiveStremioType,
+  filterSeriesWatchHistory,
+  isEpisodeReleased,
+  isMovieWatched,
+  isSeasonWatched,
+  movieMarkTargetIds,
+  popDetailsBackStack,
+  pushDetailsBackStack,
+  releasedEpisodes,
+  resolveNextUpAfterManualMark,
+  resolveTargetEpisodeAfterToggle,
+  resolveTrailerUrl,
+  shouldShowMoreLikeThisPlaceholder,
+  watchedEpisodeIdsForProfile,
+  watchedMovieIdsFromRecords,
+} from "../src/data/detailsPolicy.ts";
+
+{
+  const records = [
+    makeProg({ profileId: "main", contentId: "tt0000100", mediaType: "movie", episodeId: null, episodeLabel: null, positionMs: 1001, durationMs: 1001 }),
+    makeProg({ profileId: "main", contentId: "tt0000200:1:1", mediaType: "series", episodeId: "tt0000200:1:1", positionMs: 1001, durationMs: 1001 }),
+    makeProg({ profileId: "other", contentId: "tt0000300", mediaType: "movie", episodeId: null, episodeLabel: null, positionMs: 1001, durationMs: 1001 }),
+  ];
+  const watchedMovies = watchedMovieIdsFromRecords(records, "main");
+  assert.equal(isMovieWatched({ id: "tt0000100", mediaType: "movie" }, watchedMovies), true);
+  assert.equal(isMovieWatched({ id: "tt0000200:1:1", mediaType: "series" }, watchedMovies), false);
+  assert.equal(isMovieWatched({ id: "tt0000300", mediaType: "movie" }, watchedMovies), false);
+
+  const watchedEps = watchedEpisodeIdsForProfile("main", records);
+  assert.equal(watchedEps.has("tt0000200:1:1"), true);
+  assert.equal(watchedEps.has("tt0000300"), false);
+
+  // Unreleased episodes excluded from season watched
+  const eps = [
+    { id: "e1", title: "E1", season: 1, episode: 1, thumbnail: null, overview: null, released: "2024-01-01" },
+    { id: "e2", title: "E2", season: 1, episode: 2, thumbnail: null, overview: null, released: "2024-01-08" },
+    { id: "e3", title: "E3", season: 1, episode: 3, thumbnail: null, overview: null, released: "2099-12-31" },
+  ];
+  assert.equal(isEpisodeReleased(eps[0], "2026-01-01"), true);
+  assert.equal(isEpisodeReleased(eps[2], "2026-01-01"), false);
+  assert.equal(releasedEpisodes(eps, "2026-01-01").length, 2);
+  assert.equal(isSeasonWatched(eps, 1, new Set(["e1", "e2"]), "2026-01-01"), true);
+  assert.equal(isSeasonWatched(eps, 1, new Set(["e1"]), "2026-01-01"), false);
+
+  // resolveTargetEpisodeAfterToggle advances to next unwatched on mark watched, returns on unwatched
+  const afterMark = resolveTargetEpisodeAfterToggle(eps, eps[0], true, new Set(["e1"]), eps[0]);
+  assert.equal(afterMark?.id, "e2");
+  const afterUnmark = resolveTargetEpisodeAfterToggle(eps, eps[0], false, new Set(["e2"]), eps[1]);
+  assert.equal(afterUnmark?.id, "e1");
+
+  // Trailer URL resolution
+  assert.equal(
+    resolveTrailerUrl("https://www.youtube.com/watch?v=abc123", "Demo", "2024"),
+    "https://www.youtube.com/watch?v=abc123"
+  );
+  assert.ok(
+    resolveTrailerUrl(null, "Demo Show", "2024").startsWith("https://www.youtube.com/results?search_query=")
+  );
+
+  // DetailsBackStack max depth = 5
+  let stack = [];
+  for (let i = 1; i <= 7; i += 1) {
+    stack = pushDetailsBackStack(stack, { id: `m${i}` });
+  }
+  assert.equal(stack.length, DETAILS_BACK_STACK_MAX_DEPTH);
+  assert.equal(stack[0].id, "m3");
+  const popped = popDetailsBackStack(stack);
+  assert.equal(popped.entry?.id, "m7");
+  assert.equal(popped.rest.length, 4);
+
+  // More like this placeholder policy
+  assert.equal(shouldShowMoreLikeThisPlaceholder(false, []), true);
+  assert.equal(shouldShowMoreLikeThisPlaceholder(true, []), false);
+  assert.equal(shouldShowMoreLikeThisPlaceholder(false, [{ id: "r1" }]), false);
+}
+
+console.log("detailsPolicy Part A tests passed (1/1)");
+
+// --- Step 11 (Part B) Spoiler Shield, Previously on & Season complete tests ---
+import {
+  isLastEpisodeOfSeason,
+  resolvePreviouslyOnRecap,
+  safeEpisodeOverview,
+  safeEpisodeTitle,
+  shouldMaskEpisode,
+} from "../src/data/spoilerShield.ts";
+
+{
+  const watched = new Set(["e1"]);
+  // Masking: unwatched & partial are masked when ON; finished e1 is NOT masked
+  assert.equal(shouldMaskEpisode(true, "e1", watched), false);
+  assert.equal(shouldMaskEpisode(true, "e2", watched), true);
+  assert.equal(shouldMaskEpisode(false, "e2", watched), false);
+
+  assert.equal(safeEpisodeTitle(true, "e1", 1, "Pilot", watched, false), "Pilot");
+  assert.equal(safeEpisodeTitle(true, "e2", 2, "Big Twist", watched, false), "Episode 2");
+  assert.equal(safeEpisodeTitle(true, "e2", 2, "Big Twist", watched, true), "الحلقة 2");
+
+  assert.equal(safeEpisodeOverview(true, "e1", "Intro", watched), "Intro");
+  assert.equal(safeEpisodeOverview(true, "e2", "Spoiler plot", watched), null);
+
+  // Previously on gating: allowed only when previous episode has synopsis AND is not masked
+  const ep1 = { id: "e1", title: "Pilot", season: 1, episode: 1, thumbnail: null, overview: "Recap 1", released: "2024-01-01" };
+  const ep2 = { id: "e2", title: "Twist", season: 1, episode: 2, thumbnail: null, overview: "Recap 2", released: "2024-01-08" };
+  assert.equal(resolvePreviouslyOnRecap(ep1, true, watched)?.synopsis, "Recap 1");
+  assert.equal(resolvePreviouslyOnRecap(ep2, true, watched), null);
+  assert.equal(resolvePreviouslyOnRecap(ep2, false, watched)?.synopsis, "Recap 2");
+
+  // Season complete (F4): triggers ONLY when a series episode ends and there is NO next episode at all
+  assert.equal(isLastEpisodeOfSeason("movie", null), false);
+  assert.equal(isLastEpisodeOfSeason("series", null), true);
+  assert.equal(isLastEpisodeOfSeason("series", { id: "e_s2e1", title: "S2E1", season: 2, episode: 1, thumbnail: null, overview: null, released: null }), false);
+  assert.equal(isLastEpisodeOfSeason("series", { id: "e_s1e2", title: "S1E2", season: 1, episode: 2, thumbnail: null, overview: null, released: null }), false);
+}
+
+console.log("spoilerShield Part B tests passed (1/1)");
+
+// --- Step 12 (Part C) HonestSourceInfo, CodecLearning & SeriesPreference tests ---
+import {
+  codecScoreAdjustment,
+  extractCodecTags,
+  extractHonestBadges,
+  recordCodecStat,
+} from "../src/data/honestSource.ts";
+import {
+  matchPreferredTrack,
+  mergeSeriesAudioPref,
+  mergeSeriesPreferredAddon,
+  mergeSeriesSubtitlePref,
+  removeSeriesPreferencesForProfile,
+  resolvePlaybackSeriesId,
+  seriesPreferenceStorageKey,
+} from "../src/data/seriesPreferences.ts";
+
+{
+  // HonestSourceInfo badge parsing
+  const src = {
+    addonId: "demo.addon",
+    addonName: "Demo",
+    title: "Demo.Movie.2025.2160p.DV.HDR10+.Atmos.HEVC.Multi",
+    description: "TrueHD 7.1 Arabic English",
+    url: "https://example.invalid/stream.mkv",
+    infoHash: null,
+    filename: "Demo.Movie.2025.2160p.DV.HEVC.18.4GB.mkv",
+    sizeLabel: null,
+    qualityBadge: null,
+  };
+  const badges = extractHonestBadges(src, true);
+  assert.equal(badges.isCached, true);
+  assert.equal(badges.resolution, "4K");
+  assert.equal(badges.hdr, "Dolby Vision");
+  assert.equal(badges.audio, "Atmos");
+  assert.equal(badges.codec, "HEVC");
+  assert.equal(badges.language, "MULTI");
+  assert.equal(badges.sizeLabel, "18.4 GB");
+
+  // Codec tags & score adjustment (failing DV gets penalized)
+  const tags = extractCodecTags(src);
+  assert.ok(tags.has("DV") && tags.has("HEVC") && tags.has("4K"));
+  let stats = {};
+  stats = recordCodecStat(stats, src, false, 100);
+  stats = recordCodecStat(stats, src, false, 200);
+  assert.ok(codecScoreAdjustment(src, stats) < 0);
+
+  // SeriesPreference key format, merge, apply & profile cleanup
+  const key = seriesPreferenceStorageKey("Main", "TT0000001");
+  assert.equal(key, "main::tt0000001");
+
+  let pref = mergeSeriesAudioPref(null, "eng", "English", 10);
+  pref = mergeSeriesSubtitlePref(pref, false, "ara", "Arabic", 20);
+  pref = mergeSeriesPreferredAddon(pref, "demo.addon", 30);
+  assert.equal(pref.audioLanguage, "eng");
+  assert.equal(pref.subtitleLanguage, "ara");
+  assert.equal(pref.subtitlesDisabled, false);
+  assert.equal(pref.preferredAddonId, "demo.addon");
+
+  // Track matching
+  const tracks = [
+    { id: 1, lang: "jpn", label: "Japanese" },
+    { id: 2, lang: "eng", label: "English 5.1" },
+  ];
+  assert.equal(matchPreferredTrack(tracks, "eng", null)?.id, 2);
+  assert.equal(matchPreferredTrack(tracks, null, "Japanese")?.id, 1);
+
+  // Disabling subtitles clears subtitle language/label
+  const disabledPref = mergeSeriesSubtitlePref(pref, true, "ara", "Arabic", 40);
+  assert.equal(disabledPref.subtitlesDisabled, true);
+  assert.equal(disabledPref.subtitleLanguage, null);
+
+  // Profile deletion clears only that profile's keys
+  const map = {
+    "main::tt0000001": pref,
+    "guest::tt0000001": pref,
+  };
+  const cleaned = removeSeriesPreferencesForProfile(map, "Main");
+  assert.ok(!("main::tt0000001" in cleaned));
+  assert.ok("guest::tt0000001" in cleaned);
+
+  // F1: CW direct-resume S1E3 and Details S1E4 produce the exact same preference key
+  const cwItem = makeProg({ contentId: "tt0000001:1:3", episodeId: "tt0000001:1:3", episodeLabel: "S1E3" });
+  const cwSeriesId = resolvePlaybackSeriesId("series", continueWatchingTitleId(cwItem), cwItem.contentId);
+  const detailsSeriesId = resolvePlaybackSeriesId("series", "tt0000001", "tt0000001:1:4");
+  assert.equal(cwSeriesId, "tt0000001");
+  assert.equal(detailsSeriesId, "tt0000001");
+  assert.equal(
+    seriesPreferenceStorageKey("main", cwSeriesId),
+    seriesPreferenceStorageKey("main", detailsSeriesId)
+  );
+  assert.equal(resolvePlaybackSeriesId("movie", "tt0000002", "tt0000002"), null);
+}
+
+// --- Batch 2 FIX tests (F2 next-up after manual mark & F3 movie IDs / effectiveStremioType) ---
+{
+  const seriesItem = {
+    id: "tt0000050",
+    mediaType: "series",
+    title: "Demo Series",
+    posterUrl: null,
+    backdropUrl: null,
+    logoUrl: null,
+    year: "2025",
+    rating: null,
+    description: null,
+    genres: [],
+    rawType: "anime",
+  };
+  const episodes = [
+    { id: "tt0000050:1:3", title: "Ep 3", season: 1, episode: 3, thumbnail: null, overview: null, released: "2025-01-03" },
+    { id: "tt0000050:1:4", title: "Ep 4", season: 1, episode: 4, thumbnail: null, overview: null, released: "2025-01-10" },
+    { id: "tt0000050:1:5", title: "Ep 5", season: 1, episode: 5, thumbnail: null, overview: null, released: "2099-01-01" },
+  ];
+
+  // F2a: Mark S1E3 watched when S1E3 was in CW -> S1E4 next-up appears newer than S1E3 with pos=0
+  const priorCw = [makeProg({ contentId: "tt0000050:1:3", episodeId: "tt0000050:1:3", episodeLabel: "S1E3", positionMs: 500_000, durationMs: 1_800_000, updatedAt: 1000 })];
+  const filteredHist = filterSeriesWatchHistory(priorCw, seriesItem);
+  assert.equal(filteredHist.length, 1);
+  const res1 = resolveNextUpAfterManualMark(episodes, filteredHist, new Set(["tt0000050:1:3"]), episodes[0], "2026-01-01");
+  assert.equal(res1?.targetEpisode.id, "tt0000050:1:4");
+  assert.equal(res1?.existingProgress, null);
+  const built1 = buildNextUpProgress("main", seriesItem, res1.targetEpisode, res1.existingProgress, 2001);
+  assert.equal(built1.contentId, "tt0000050:1:4");
+  assert.equal(built1.positionMs, 0);
+  assert.equal(built1.durationMs, 0);
+  assert.equal(built1.updatedAt, 2001);
+  assert.equal(built1.mediaType, "anime"); // F3: preserves custom rawType
+
+  // F2b: Existing partial S1E4 keeps its position/duration and only bumps updatedAt
+  const priorWithPartial4 = [
+    ...priorCw,
+    makeProg({ contentId: "tt0000050:1:4", episodeId: "tt0000050:1:4", episodeLabel: "S1E4", positionMs: 320_000, durationMs: 1_500_000, updatedAt: 900 }),
+  ];
+  const res2 = resolveNextUpAfterManualMark(episodes, priorWithPartial4, new Set(["tt0000050:1:3"]), episodes[0], "2026-01-01");
+  assert.equal(res2?.targetEpisode.id, "tt0000050:1:4");
+  const built2 = buildNextUpProgress("main", seriesItem, res2.targetEpisode, res2.existingProgress, 2001);
+  assert.equal(built2.positionMs, 320_000);
+  assert.equal(built2.durationMs, 1_500_000);
+  assert.equal(built2.updatedAt, 2001);
+
+  // F2c: Marking the last released episode (S1E4) creates NO row (unreleased S1E5 ignored)
+  const res3 = resolveNextUpAfterManualMark(
+    episodes,
+    priorWithPartial4,
+    new Set(["tt0000050:1:3", "tt0000050:1:4"]),
+    episodes[1],
+    "2026-01-01"
+  );
+  assert.equal(res3, null);
+
+  // F2d: Never-started series (no CW history) creates NO next-up row
+  assert.equal(
+    resolveNextUpAfterManualMark(episodes, [], new Set(["tt0000050:1:3"]), episodes[0], "2026-01-01"),
+    null
+  );
+
+  // F3: Movie mark targets include both trimmed distinct item.id and item.imdbId + preserve rawType
+  assert.deepEqual(
+    movieMarkTargetIds({ id: " tmdb:movie:77 ", imdbId: " tt0000077 " }),
+    ["tmdb:movie:77", "tt0000077"]
+  );
+  assert.deepEqual(
+    movieMarkTargetIds({ id: "tt0000077", imdbId: "tt0000077" }),
+    ["tt0000077"]
+  );
+  assert.equal(effectiveStremioType({ mediaType: "movie", rawType: "documentary" }), "documentary");
+  assert.equal(effectiveStremioType({ mediaType: "movie", rawType: null }), "movie");
+}
+
+console.log("honestSource & seriesPreferences Part C tests passed (1/1)");
+console.log("batch2 fixes F1-F4 tests passed (1/1)");

@@ -516,6 +516,63 @@ export async function tmdbGetDetailEnrichment(
   }
 }
 
+export interface TmdbPersonTitlesResult {
+  name: string;
+  items: MediaItem[];
+}
+
+export async function tmdbGetRecommendations(
+  mediaType: string,
+  id: string,
+  language?: string
+): Promise<MediaItem[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<MediaItem[]>("tmdb_get_recommendations", {
+      mediaType,
+      id,
+      language: language ?? null,
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function tmdbPersonTitles(
+  name: string,
+  personId?: number | null
+): Promise<TmdbPersonTitlesResult | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<TmdbPersonTitlesResult | null>("tmdb_person_titles", {
+      name,
+      personId: personId && personId > 0 ? personId : null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function tmdbGetTrailerUrl(
+  mediaType: string,
+  id: string
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string | null>("tmdb_get_trailer_url", { mediaType, id });
+  } catch {
+    return null;
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await invoke<void>("open_external_url", { url });
+}
+
 // --- Trakt (PC-only DPAPI auth + Device Code + silent scrobble) ---
 
 export interface TraktPublicStatus {

@@ -42,6 +42,10 @@ import {
   recordLocalMetric,
   traktScrobble,
 } from "../data/storage";
+import {
+  matchPreferredTrack,
+  SeriesPreference,
+} from "../data/seriesPreferences";
 import { QuernStrings } from "../i18n/strings";
 import {
   MpvTrackItem,
@@ -72,6 +76,11 @@ export function VideoPlayerModal({
   strings,
   externalPlayerLabel,
   hasNextEpisode,
+  isLastSeasonEpisode = false,
+  seriesPreference = null,
+  onSaveSeriesAudioPref,
+  onSaveSeriesSubtitlePref,
+  onRecordCodecOutcome,
   onNextEpisode,
   onRecordSourceSuccess,
   onUpdateSubtitlePrefs,
@@ -90,6 +99,11 @@ export function VideoPlayerModal({
   strings: QuernStrings;
   externalPlayerLabel: string | null;
   hasNextEpisode: boolean;
+  isLastSeasonEpisode?: boolean;
+  seriesPreference?: SeriesPreference | null;
+  onSaveSeriesAudioPref?: (lang: string | null, label: string | null) => void;
+  onSaveSeriesSubtitlePref?: (disabled: boolean, lang: string | null, label: string | null) => void;
+  onRecordCodecOutcome?: (source: StreamSource, succeeded: boolean) => void;
   onNextEpisode?: () => void;
   onRecordSourceSuccess?: (source: StreamSource) => void;
   onUpdateSubtitlePrefs: (patch: Partial<SubtitlePreferences>) => void;
@@ -112,6 +126,9 @@ export function VideoPlayerModal({
   const playStartMsRef = useRef<number>(Date.now());
   const shortRejectedRef = useRef<boolean>(false);
   const wasFullscreenOnOpenRef = useRef<boolean>(false);
+  const seriesAudioAppliedRef = useRef<boolean>(false);
+  const seriesSubAppliedRef = useRef<boolean>(false);
+  const [seasonCompleteOpen, setSeasonCompleteOpen] = useState(false);
 
   const [engineMode, setEngineMode] = useState<"checking" | "mpv" | "html5">("checking");
   const [currentSource, setCurrentSource] = useState<StreamSource>(initialSource);
@@ -321,10 +338,12 @@ export function VideoPlayerModal({
       setActiveSubId(null);
       setActiveSubUrl(null);
       setCues([]);
+      onSaveSeriesSubtitlePref?.(true, null, null);
       return;
     }
     setActiveSubId(track.id);
     setActiveSubUrl(track.url);
+    onSaveSeriesSubtitlePref?.(false, track.lang || null, track.label || null);
     try {
       const parsed = await loadSubtitleCues(track.url);
       setCues(parsed);
@@ -345,6 +364,7 @@ export function VideoPlayerModal({
       await mpvSetSubTrack(track.id).catch(() => {});
       await mpvSetSubDelay(subDelaySec).catch(() => {});
     }
+    onSaveSeriesSubtitlePref?.(false, track.lang || null, track.title || null);
     setSubStatus(`Embedded · ${track.title}`);
   };
 
@@ -458,9 +478,39 @@ export function VideoPlayerModal({
             );
             const sel = snap.audioTracks.find((t) => t.selected);
             if (sel) setActiveAudioId(sel.id);
+            if (!seriesAudioAppliedRef.current && seriesPreference && (seriesPreference.audioLanguage || seriesPreference.audioLabel)) {
+              const matched = matchPreferredTrack(
+                snap.audioTracks.map((t) => ({ id: t.id, lang: t.lang, label: t.title })),
+                seriesPreference.audioLanguage,
+                seriesPreference.audioLabel
+              );
+              if (matched) {
+                seriesAudioAppliedRef.current = true;
+                void mpvSetAudioTrack(matched.id).catch(() => {});
+                setActiveAudioId(matched.id);
+              }
+            }
           }
           if (snap.subTracks.length > 0) {
             setEmbeddedSubs(snap.subTracks);
+            if (!seriesSubAppliedRef.current && seriesPreference) {
+              if (seriesPreference.subtitlesDisabled) {
+                seriesSubAppliedRef.current = true;
+                void mpvSetSubTrack(null).catch(() => {});
+                setActiveEmbeddedSubId(null);
+              } else if (seriesPreference.subtitleLanguage || seriesPreference.subtitleLabel) {
+                const matched = matchPreferredTrack(
+                  snap.subTracks.map((t) => ({ id: t.id, lang: t.lang, label: t.title })),
+                  seriesPreference.subtitleLanguage,
+                  seriesPreference.subtitleLabel
+                );
+                if (matched) {
+                  seriesSubAppliedRef.current = true;
+                  void mpvSetSubTrack(matched.id).catch(() => {});
+                  setActiveEmbeddedSubId(matched.id);
+                }
+              }
+            }
           }
 
           if (snap.eofReached && !eofHandledRef.current && !shortRejectedRef.current) {
@@ -473,6 +523,9 @@ export function VideoPlayerModal({
             } else if (mediaType !== "series") {
               // v1.12.0: Movie ending saves finished progress and returns cleanly to Details
               handleClose();
+            } else if (isLastSeasonEpisode) {
+              setSeasonCompleteOpen(true);
+              setHudVisible(true);
             } else {
               setHudVisible(true);
             }
@@ -896,11 +949,15 @@ export function VideoPlayerModal({
               onNextEpisode();
             } else if (mediaType !== "series") {
               handleClose();
+            } else if (isLastSeasonEpisode) {
+              setSeasonCompleteOpen(true);
+              setHudVisible(true);
             } else {
               setHudVisible(true);
             }
           }}
           onError={() => {
+            onRecordCodecOutcome?.(currentSource, false);
             if (!tryFailoverSource("html5_error")) {
               setErrorMsg(strings.playerErrorHint);
             }
@@ -1636,6 +1693,7 @@ export function VideoPlayerModal({
                       hlsRef.current.audioTrack = tr.id;
                     }
                     setActiveAudioId(tr.id);
+                    onSaveSeriesAudioPref?.(null, tr.name);
                     setOpenPanel(null);
                   }}
                   style={{
@@ -1692,6 +1750,66 @@ export function VideoPlayerModal({
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+      {seasonCompleteOpen && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 80,
+            background: "rgba(5,7,12,0.82)",
+            backdropFilter: "blur(8px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 24,
+          }}
+        >
+          <div
+            className="q-glass-card"
+            style={{
+              width: "min(440px, 92vw)",
+              padding: "28px 26px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              textAlign: "center",
+              gap: 14,
+            }}
+          >
+            <h2 className="q-serif-title" style={{ fontSize: 26, margin: 0 }}>
+              {strings.seasonCompleteTitle}
+            </h2>
+            <p style={{ margin: 0, fontSize: 14, color: "#cbd5e1", lineHeight: 1.55 }}>
+              {strings.seasonCompleteDesc}
+            </p>
+            <div style={{ display: "flex", gap: 10, paddingTop: 8, flexWrap: "wrap", justifyContent: "center" }}>
+              <button
+                type="button"
+                className="q-btn primary"
+                onClick={() => handleClose()}
+              >
+                {strings.seasonCompleteBack}
+              </button>
+              <button
+                type="button"
+                className="q-btn"
+                onClick={() => {
+                  setSeasonCompleteOpen(false);
+                  eofHandledRef.current = false;
+                  seekToAbs(0);
+                  if (engineMode === "mpv") {
+                    void mpvSetPause(false).catch(() => {});
+                  } else {
+                    void videoRef.current?.play();
+                  }
+                }}
+              >
+                {strings.seasonCompleteReplay}
+              </button>
             </div>
           </div>
         </div>

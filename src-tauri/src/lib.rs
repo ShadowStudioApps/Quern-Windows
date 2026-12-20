@@ -214,6 +214,36 @@ pub struct HomeCollection {
     pub folders: Vec<CollectionFolder>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodecStat {
+    #[serde(default)]
+    pub successes: u32,
+    #[serde(default)]
+    pub failures: u32,
+    #[serde(default)]
+    pub last_updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesPreference {
+    #[serde(default)]
+    pub audio_language: Option<String>,
+    #[serde(default)]
+    pub audio_label: Option<String>,
+    #[serde(default)]
+    pub subtitle_language: Option<String>,
+    #[serde(default)]
+    pub subtitle_label: Option<String>,
+    #[serde(default)]
+    pub subtitles_disabled: Option<bool>,
+    #[serde(default)]
+    pub preferred_addon_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceMemoryEntry {
@@ -252,6 +282,8 @@ pub struct HomePreferences {
     pub continue_watching_sort: String, // "recent" | "progress_desc" | "title_az"
     #[serde(default = "default_cw_action")]
     pub continue_watching_action: String, // "open_details" | "resume_direct"
+    #[serde(default)]
+    pub hide_episode_spoilers: bool,
 }
 
 impl Default for HomePreferences {
@@ -266,6 +298,7 @@ impl Default for HomePreferences {
             card_corner: default_card_corner(),
             continue_watching_sort: default_cw_sort(),
             continue_watching_action: default_cw_action(),
+            hide_episode_spoilers: false,
         }
     }
 }
@@ -311,6 +344,12 @@ pub struct DesktopState {
     pub playback_prefs: PlaybackPreferences,
     #[serde(default)]
     pub home_prefs: HomePreferences,
+    /// Local-only per-device codec/format memory (never synced).
+    #[serde(default)]
+    pub codec_memory: HashMap<String, CodecStat>,
+    /// Local-only per-profile, per-series track & addon preferences (never synced).
+    #[serde(default)]
+    pub series_preferences: HashMap<String, SeriesPreference>,
 }
 
 impl Default for DesktopState {
@@ -346,6 +385,8 @@ impl Default for DesktopState {
             subtitle_prefs: SubtitlePreferences::default(),
             playback_prefs: PlaybackPreferences::default(),
             home_prefs: HomePreferences::default(),
+            codec_memory: HashMap::new(),
+            series_preferences: HashMap::new(),
         }
     }
 }
@@ -1582,6 +1623,43 @@ async fn tmdb_get_detail_enrichment(
 // --- Trakt (PC-only DPAPI auth + Device Code + silent scrobble) ---
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http and https URLs are allowed".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("URL contains invalid control characters".to_string());
+    }
+    open_url_with_windows_shell(trimmed)
+}
+
+#[tauri::command]
+async fn tmdb_get_recommendations(
+    media_type: String,
+    id: String,
+    language: Option<String>,
+) -> Vec<MediaItem> {
+    let client = http_client();
+    tmdb::fetch_recommendations(&client, &state_dir(), &media_type, &id, language.as_deref()).await
+}
+
+#[tauri::command]
+async fn tmdb_person_titles(
+    name: String,
+    person_id: Option<i64>,
+) -> Option<tmdb::TmdbPersonTitlesResult> {
+    let client = http_client();
+    tmdb::fetch_person_titles(&client, &state_dir(), &name, person_id).await
+}
+
+#[tauri::command]
+async fn tmdb_get_trailer_url(media_type: String, id: String) -> Option<String> {
+    let client = http_client();
+    tmdb::fetch_trailer_url(&client, &state_dir(), &media_type, &id).await
+}
+
+#[tauri::command]
 fn trakt_get_status() -> trakt::TraktPublicStatus {
     trakt::get_public_status(&state_dir())
 }
@@ -1990,6 +2068,10 @@ pub fn run() {
             tmdb_save_user_config,
             tmdb_test_connection,
             tmdb_get_detail_enrichment,
+            tmdb_get_recommendations,
+            tmdb_person_titles,
+            tmdb_get_trailer_url,
+            open_external_url,
             trakt_get_status,
             trakt_save_credentials,
             trakt_request_device_code,

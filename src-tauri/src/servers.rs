@@ -476,6 +476,12 @@ pub fn parse_jellyfin_single_item(obj: &Value, server_id: &str) -> Option<MediaI
         rating,
         description: obj["Overview"].as_str().map(|s| s.to_string()),
         genres,
+        imdb_id: obj["ProviderIds"]["Imdb"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string()),
+        raw_type: None,
     })
 }
 
@@ -551,6 +557,8 @@ pub fn parse_plex_single_item(obj: &Value, server_id: &str) -> Option<MediaItem>
         rating,
         description: obj["summary"].as_str().map(|s| s.to_string()),
         genres: Vec::new(),
+        imdb_id: None,
+        raw_type: None,
     })
 }
 
@@ -1145,6 +1153,8 @@ pub async fn fetch_catalog_row_for_server(server: &MediaServerConfig) -> Option<
                     rating: None,
                     description: Some(server.name.clone()),
                     genres: vec!["WebDAV".to_string()],
+                    imdb_id: None,
+                    raw_type: None,
                 })
                 .collect();
             if items.is_empty() {
@@ -1294,6 +1304,9 @@ pub async fn get_server_item_detail(
             description: Some(format!("{} · Direct WebDAV Stream", server.name)),
             genres: vec!["WebDAV".to_string()],
             cast: Vec::new(),
+            trailer_url: None,
+            imdb_id: None,
+            raw_type: None,
             episodes: Vec::new(),
         });
     }
@@ -1359,6 +1372,9 @@ pub async fn get_server_item_detail(
                 description: item.description,
                 genres: item.genres,
                 cast: Vec::new(),
+                trailer_url: None,
+                imdb_id: item.imdb_id.clone(),
+                raw_type: None,
                 episodes,
             })
         }
@@ -1411,6 +1427,9 @@ pub async fn get_server_item_detail(
                 description: item.description,
                 genres: item.genres,
                 cast: Vec::new(),
+                trailer_url: None,
+                imdb_id: None,
+                raw_type: None,
                 episodes,
             })
         }

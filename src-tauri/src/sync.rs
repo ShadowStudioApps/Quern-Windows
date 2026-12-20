@@ -4550,4 +4550,40 @@ mod sync_tests {
         assert!(!prog_json.contains("quernsrv://"));
         assert!(!prog_json.contains("quernsrv.localhost"));
     }
+
+    #[test]
+    fn step12_local_codec_memory_and_series_prefs_never_appear_in_any_sync_payload() {
+        let mut state = DesktopState::default();
+        state.codec_memory.insert(
+            "DV".to_string(),
+            crate::CodecStat {
+                successes: 0,
+                failures: 3,
+                last_updated_at: 1000,
+            },
+        );
+        state.series_preferences.insert(
+            "main::tt0000001".to_string(),
+            crate::SeriesPreference {
+                audio_language: Some("eng".to_string()),
+                audio_label: Some("English".to_string()),
+                subtitle_language: Some("ara".to_string()),
+                subtitle_label: Some("Arabic".to_string()),
+                subtitles_disabled: Some(false),
+                preferred_addon_id: Some("demo.addon".to_string()),
+                updated_at: 2000,
+            },
+        );
+
+        let meta = SyncMeta::default();
+        for &(sec, _) in ACTIVE_SECTIONS {
+            if let Some(payload) = build_section_payload(sec, &state, &meta, 3000) {
+                let s = payload.to_string();
+                assert!(!s.contains("codecMemory"), "section {sec} leaked codecMemory");
+                assert!(!s.contains("seriesPreferences"), "section {sec} leaked seriesPreferences");
+                assert!(!s.contains("main::tt0000001"), "section {sec} leaked series key");
+                assert!(!s.contains("demo.addon"), "section {sec} leaked preferredAddonId");
+            }
+        }
+    }
 }

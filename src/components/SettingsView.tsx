@@ -80,6 +80,7 @@ import {
   UserProfile,
 } from "../model/state";
 import { CollectionTmdbFolderAdder } from "./CollectionTmdbFolderAdder";
+import { removeSeriesPreferencesForProfile } from "../data/seriesPreferences";
 import { DebridIntegrationsPanel } from "./DebridIntegrationsPanel";
 import { EditProfileModal } from "./EditProfileModal";
 import { MediaServersPanel } from "./MediaServersPanel";
@@ -119,7 +120,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { titleEn: "Language & Interface Size", titleAr: "اللغة وحجم الواجهة", keywords: "language arabic english scale zoom لغة عربي حجم", section: "appearance" },
   { titleEn: "Navigation Style & Auto-Hide Sidebar", titleAr: "نمط التنقّل والشريط الجانبي", keywords: "sidebar top bar autohide nav شريط جانبي علوي", section: "layout" },
   { titleEn: "Card Size, Shape & Corners", titleAr: "حجم وشكل وزوايا البطاقات", keywords: "card poster size shape portrait landscape square corner بطاقة بوستر", section: "layout" },
-  { titleEn: "Continue Watching Sort & Action", titleAr: "أكمل المشاهدة", keywords: "continue watching hero ratings labels أكمل المشاهدة", section: "layout" },
+  { titleEn: "Continue Watching Sort & Action", titleAr: "أكمل المشاهدة", keywords: "continue watching hero ratings labels spoiler hide أكمل المشاهدة حرق", section: "layout" },
   { titleEn: "Collections", titleAr: "المجموعات", keywords: "collection folder pin مجموعة مجلد تثبيت", section: "layout" },
   { titleEn: "Home Row Order", titleAr: "ترتيب صفوف الرئيسية", keywords: "home row order reorder ترتيب صفوف", section: "layout" },
   { titleEn: "Player Engine & External Player", titleAr: "المشغّل المدمج والخارجي", keywords: "player mpv vlc external speed skip مشغل سرعة", section: "playback" },
@@ -1641,6 +1642,24 @@ export function SettingsView({
                       ))}
                     </div>
                   </div>
+
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 6 }}>
+                    <div>
+                      <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.spoilerShieldLabel}</div>
+                      <div style={{ fontSize: 12, color: "var(--q-text-muted)", marginTop: 2 }}>
+                        {strings.spoilerShieldDesc}
+                      </div>
+                    </div>
+                    <Toggle
+                      checked={Boolean(state.homePrefs.hideEpisodeSpoilers)}
+                      onChange={(val) =>
+                        onUpdateState((prev) => ({
+                          ...prev,
+                          homePrefs: { ...prev.homePrefs, hideEpisodeSpoilers: val },
+                        }))
+                      }
+                    />
+                  </div>
                 </div>
               </section>
 
@@ -2437,6 +2456,10 @@ export function SettingsView({
                       profiles: remaining,
                       activeProfileId:
                         prev.activeProfileId === targetId ? remaining[0].id : prev.activeProfileId,
+                      seriesPreferences: removeSeriesPreferencesForProfile(
+                        prev.seriesPreferences ?? {},
+                        targetId
+                      ),
                     };
                   });
                 }}
@@ -2475,6 +2498,10 @@ export function SettingsView({
                 profiles: remaining,
                 activeProfileId:
                   prev.activeProfileId === profileId ? remaining[0].id : prev.activeProfileId,
+                seriesPreferences: removeSeriesPreferencesForProfile(
+                  prev.seriesPreferences ?? {},
+                  profileId
+                ),
               };
             })
           }

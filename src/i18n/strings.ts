@@ -273,6 +273,31 @@ export interface QuernStrings {
   collectionFolderEmpty: string;
   collectionSearchPlaceholder: string;
   collectionListIdPlaceholder: string;
+  // Part A (Step 10)
+  moreLikeThisTitle: string;
+  trailersTitle: string;
+  watchTrailerBtn: string;
+  markWatchedBtn: string;
+  markUnwatchedBtn: string;
+  markSeasonWatchedBtn: string;
+  markSeasonUnwatchedBtn: string;
+  watchedBadgeLabel: string;
+  moreOptionsBtn: string;
+  castTitlesEmpty: string;
+  retryBtn: string;
+  episodesLoadFailed: string;
+  // Part B (Step 11)
+  spoilerShieldLabel: string;
+  spoilerShieldDesc: string;
+  spoilerHiddenLabel: string;
+  previouslyOnTitle: string;
+  seasonCompleteTitle: string;
+  seasonCompleteDesc: string;
+  seasonCompleteBack: string;
+  seasonCompleteReplay: string;
+  // Part C (Step 12)
+  workedBeforeBadge: string;
+  preferredAddonBadge: string;
 }
 
 export const STRINGS: Record<Lang, QuernStrings> = {
@@ -571,6 +596,28 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     collectionFolderEmpty: "No titles found in this folder.",
     collectionSearchPlaceholder: "Search genre, studio, network or keyword…",
     collectionListIdPlaceholder: "TMDB List ID (number)",
+    moreLikeThisTitle: "More like this",
+    trailersTitle: "Trailers",
+    watchTrailerBtn: "Trailer",
+    markWatchedBtn: "Mark as watched",
+    markUnwatchedBtn: "Mark as unwatched",
+    markSeasonWatchedBtn: "Mark season as watched",
+    markSeasonUnwatchedBtn: "Mark season as unwatched",
+    watchedBadgeLabel: "Watched",
+    moreOptionsBtn: "More options",
+    castTitlesEmpty: "No titles found for this cast member.",
+    retryBtn: "Retry",
+    episodesLoadFailed: "No episodes loaded.",
+    spoilerShieldLabel: "Hide episode spoilers",
+    spoilerShieldDesc: "Masks thumbnails and titles of unwatched episodes until you watch them.",
+    spoilerHiddenLabel: "Spoiler hidden",
+    previouslyOnTitle: "Previously on",
+    seasonCompleteTitle: "Season Complete",
+    seasonCompleteDesc: "You finished the last available episode.",
+    seasonCompleteBack: "Back to Details",
+    seasonCompleteReplay: "Replay Episode",
+    workedBeforeBadge: "Worked before",
+    preferredAddonBadge: "Preferred source",
   },
   ar: {
     brand: "QUERN",
@@ -867,5 +914,27 @@ export const STRINGS: Record<Lang, QuernStrings> = {
     collectionFolderEmpty: "لا توجد عناوين في هذا المجلد.",
     collectionSearchPlaceholder: "ابحث عن تصنيف أو استوديو أو شبكة…",
     collectionListIdPlaceholder: "معرّف قائمة TMDB (رقم)",
+    moreLikeThisTitle: "أعمال مشابهة",
+    trailersTitle: "الإعلانات",
+    watchTrailerBtn: "الإعلان التشويقي",
+    markWatchedBtn: "تمييز كمُشاهَد",
+    markUnwatchedBtn: "تمييز كغير مُشاهَد",
+    markSeasonWatchedBtn: "تمييز الموسم كمُشاهَد",
+    markSeasonUnwatchedBtn: "تمييز الموسم كغير مُشاهَد",
+    watchedBadgeLabel: "مُشاهَد",
+    moreOptionsBtn: "المزيد من الخيارات",
+    castTitlesEmpty: "لا توجد أعمال لهذا الممثل.",
+    retryBtn: "إعادة المحاولة",
+    episodesLoadFailed: "لم يتم تحميل الحلقات.",
+    spoilerShieldLabel: "إخفاء حرق الحلقات",
+    spoilerShieldDesc: "يخفي صور وعناوين الحلقات التي لم تشاهدها بعد حتى لا يحرق عليك الأحداث.",
+    spoilerHiddenLabel: "تم إخفاء الحرق",
+    previouslyOnTitle: "سابقاً في",
+    seasonCompleteTitle: "انتهى الموسم!",
+    seasonCompleteDesc: "شاهدت آخر حلقة متوفرة في هذا الموسم.",
+    seasonCompleteBack: "رجوع للتفاصيل",
+    seasonCompleteReplay: "إعادة الحلقة",
+    workedBeforeBadge: "عمل سابقاً",
+    preferredAddonBadge: "المصدر المفضّل",
   },
 };
