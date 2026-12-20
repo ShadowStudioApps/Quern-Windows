@@ -25,7 +25,12 @@ import {
 } from "../data/detailsPolicy";
 import { isFinishedProgress } from "../data/sourceStreamGuard";
 import { canonicalSeriesKeyFromId } from "../data/outTodayEpisodes";
+import {
+  PublicUpdateState,
+  shouldShowHomeUpdateBanner,
+} from "../data/updatePolicy";
 import { QuernStrings } from "../i18n/strings";
+import { UpdateDownloadProgressBar } from "./UpdateDialogs";
 import {
   CatalogRow,
   CollectionFolder,
@@ -67,6 +72,7 @@ export function HomeView({
   hasAddons,
   homePrefs,
   safeModeActive = false,
+  updateState,
   strings,
   onSelectMedia,
   onResumeProgress,
@@ -75,6 +81,10 @@ export function HomeView({
   onOpenAddons,
   onRestartNormally,
   onOpenDiagnostics,
+  onOpenUpdateWhatsNew,
+  onStartOrInstallUpdate,
+  onCancelUpdateDownload,
+  onDismissUpdate,
   onBrowseWebdav,
   onRemoveContinueWatching,
   onMarkContinueWatchingWatched,
@@ -89,6 +99,7 @@ export function HomeView({
   hasAddons: boolean;
   homePrefs: HomePreferences;
   safeModeActive?: boolean;
+  updateState?: PublicUpdateState;
   strings: QuernStrings;
   onSelectMedia: (item: MediaItem) => void;
   onResumeProgress: (prog: WatchProgressItem) => void;
@@ -97,6 +108,10 @@ export function HomeView({
   onOpenAddons: () => void;
   onRestartNormally?: () => void;
   onOpenDiagnostics?: () => void;
+  onOpenUpdateWhatsNew?: () => void;
+  onStartOrInstallUpdate?: () => void;
+  onCancelUpdateDownload?: () => void;
+  onDismissUpdate?: (version: string) => void;
   onBrowseWebdav?: (serverId: string, serverName: string) => void;
   onRemoveContinueWatching?: (prog: WatchProgressItem) => void;
   onMarkContinueWatchingWatched?: (prog: WatchProgressItem) => void;
@@ -190,10 +205,73 @@ export function HomeView({
     </div>
   ) : null;
 
+  const availableUpdate =
+    updateState && shouldShowHomeUpdateBanner(updateState) ? updateState.available : null;
+  const updateBanner = availableUpdate && updateState ? (
+    <div
+      className="q-glass-card"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 10,
+        padding: "14px 18px",
+        border: "1px solid var(--q-border-strong)",
+        background: "linear-gradient(135deg, var(--q-accent-soft) 0%, rgba(12,15,22,0.88) 70%)",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+          <Sparkles size={18} color="var(--q-accent)" style={{ flexShrink: 0 }} />
+          <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff" }}>
+              {strings.updateBannerTitle.split("{version}").join(availableUpdate.version)}
+            </div>
+            <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+              {strings.updateBannerSubtitle}
+            </div>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {updateState.download.phase === "downloading" ? (
+            onCancelUpdateDownload && (
+              <button className="q-btn" onClick={onCancelUpdateDownload}>
+                {strings.updateCancelBtn}
+              </button>
+            )
+          ) : (
+            <>
+              {onOpenUpdateWhatsNew && (
+                <button className="q-btn" onClick={onOpenUpdateWhatsNew}>
+                  {strings.updateWhatsNewBtn}
+                </button>
+              )}
+              {onStartOrInstallUpdate && (
+                <button className="q-btn primary" onClick={onStartOrInstallUpdate}>
+                  {updateState.download.phase === "ready"
+                    ? strings.updateDownloadReadyBtn
+                    : strings.updateBtn}
+                </button>
+              )}
+              {onDismissUpdate && (
+                <button className="q-btn" onClick={() => onDismissUpdate(availableUpdate.version)}>
+                  {strings.updateLaterBtn}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+      {updateState.download.phase === "downloading" && (
+        <UpdateDownloadProgressBar download={updateState.download} strings={strings} />
+      )}
+    </div>
+  ) : null;
+
   if (!hasAddons) {
     return (
       <div style={{ maxWidth: 740, paddingTop: 12, display: "flex", flexDirection: "column", gap: 18 }}>
         {safeBanner}
+        {updateBanner}
         <div className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--q-text-muted)", fontSize: 12.5 }}>
             <Sparkles size={16} />
@@ -248,6 +326,7 @@ export function HomeView({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 30 }}>
       {safeBanner}
+      {updateBanner}
 
       {/* Sharp Living Hero Spotlight (follows focused/hovered title) */}
       {hero && (

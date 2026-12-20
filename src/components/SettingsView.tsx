@@ -23,6 +23,12 @@ import {
 } from "lucide-react";
 import { APP_ICON_OPTIONS, AppIconOption, resolveAppIconOption } from "../data/appIcons";
 import { CRYSTAL_THEMES, AppThemePreset } from "../data/themes";
+import {
+  formatUpdateBytes,
+  PublicUpdateState,
+  UpdateChannel,
+} from "../data/updatePolicy";
+import { getUpdateErrorMessage, UpdateDownloadProgressBar } from "./UpdateDialogs";
 import { isProfileLocked, requiresPinForManage } from "../data/pinPolicy";
 import {
   applyAddonOrder,
@@ -161,6 +167,7 @@ export function SettingsView({
   account,
   runtime,
   safeMode,
+  updateState,
   unlockedProfileId,
   strings,
   initialSection = "account",
@@ -173,11 +180,18 @@ export function SettingsView({
   onBrowseWebdav,
   onPlayCloudUrl,
   onRestartNormally,
+  onCheckUpdate,
+  onSetUpdateChannel,
+  onSetShowWhatsNewAfterUpdate,
+  onOpenUpdateWhatsNew,
+  onStartOrInstallUpdate,
+  onCancelUpdateDownload,
 }: {
   state: DesktopState;
   account: PublicAccountState;
   runtime: DesktopRuntimeInfo;
   safeMode: SafeModeState;
+  updateState: PublicUpdateState;
   unlockedProfileId: string | null;
   strings: QuernStrings;
   initialSection?: SettingsSection;
@@ -193,6 +207,12 @@ export function SettingsView({
   onBrowseWebdav: (serverId: string, serverName: string) => void;
   onPlayCloudUrl: (title: string, url: string, serviceLabel: string) => void;
   onRestartNormally: () => void;
+  onCheckUpdate: () => void;
+  onSetUpdateChannel: (channel: UpdateChannel) => void;
+  onSetShowWhatsNewAfterUpdate: (enabled: boolean) => void;
+  onOpenUpdateWhatsNew: () => void;
+  onStartOrInstallUpdate: () => void;
+  onCancelUpdateDownload: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [addonsSubTab, setAddonsSubTab] = useState<"addons" | "plugins" | "servers">("addons");
@@ -3129,9 +3149,160 @@ export function SettingsView({
             </section>
           )}
 
-          {/* 9. ABOUT & DIAGNOSTIC REPORT (v1.12.0) */}
+          {/* 9. ABOUT, UPDATES & DIAGNOSTIC REPORT */}
           {section === "about" && (
-            <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <>
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                  <h2 className="q-serif-title" style={{ fontSize: 20, margin: 0 }}>
+                    {strings.updateCardTitle}
+                  </h2>
+                  <button
+                    className="q-btn"
+                    disabled={updateState.checking || updateState.download.phase === "downloading"}
+                    onClick={onCheckUpdate}
+                  >
+                    <RefreshCw size={14} />
+                    <span>{updateState.checking ? strings.updateCheckingLabel : strings.updateCheckNowBtn}</span>
+                  </button>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
+                  <div style={{ padding: "10px 12px", borderRadius: 10, background: "rgba(255,255,255,0.04)", border: "1px solid var(--q-border)" }}>
+                    <div style={{ fontSize: 11.5, color: "var(--q-text-muted)" }}>{strings.updateCurrentVersionLabel}</div>
+                    <div style={{ fontSize: 15, fontWeight: 700, color: "#fff", marginTop: 2 }}>
+                      v{updateState.currentVersion || runtime.appVersion}
+                    </div>
+                  </div>
+                  <div style={{ padding: "10px 12px", borderRadius: 10, background: "rgba(255,255,255,0.04)", border: "1px solid var(--q-border)" }}>
+                    <div style={{ fontSize: 11.5, color: "var(--q-text-muted)" }}>{strings.updateLatestVersionLabel}</div>
+                    <div style={{ fontSize: 15, fontWeight: 700, color: updateState.available ? "var(--q-accent)" : "#fff", marginTop: 2, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span>
+                        v{updateState.available ? updateState.available.version : updateState.currentVersion || runtime.appVersion}
+                      </span>
+                      {updateState.available?.isPrerelease && (
+                        <span style={{ fontSize: 10.5, fontWeight: 700, padding: "1px 6px", borderRadius: 999, background: "rgba(251,191,36,0.16)", color: "#fbbf24" }}>
+                          {strings.updatePrereleaseBadge}
+                        </span>
+                      )}
+                      {updateState.available && updateState.available.assetSizeBytes > 0 && (
+                        <span style={{ fontSize: 11.5, fontWeight: 500, color: "var(--q-text-muted)" }}>
+                          ({formatUpdateBytes(updateState.available.assetSizeBytes)})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Channel selector */}
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, color: "#fff" }}>{strings.updateChannelLabel}</div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className={`q-btn ${updateState.channel === "STABLE" ? "primary" : ""}`}
+                      onClick={() => onSetUpdateChannel("STABLE")}
+                    >
+                      {strings.updateChannelStable}
+                    </button>
+                    <button
+                      type="button"
+                      className={`q-btn ${updateState.channel === "BETA" ? "primary" : ""}`}
+                      onClick={() => onSetUpdateChannel("BETA")}
+                    >
+                      {strings.updateChannelBeta}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Status message after manual check */}
+                {!updateState.checking && updateState.manualResult && (
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      color:
+                        updateState.manualResult === "failed_network" || updateState.manualResult === "failed_rate_limit"
+                          ? "#fca5a5"
+                          : updateState.manualResult === "update_found"
+                            ? "var(--q-focus-ring)"
+                            : "#86efac",
+                    }}
+                  >
+                    {updateState.manualResult === "up_to_date"
+                      ? strings.updateUpToDate
+                      : updateState.manualResult === "update_found" && updateState.available
+                        ? strings.updateFoundStatus.split("{version}").join(updateState.available.version)
+                        : updateState.manualResult === "failed_rate_limit"
+                          ? strings.updateErrorRateLimit
+                          : strings.updateErrorNetwork}
+                  </div>
+                )}
+
+                {/* Progress / error / action buttons when update available */}
+                {updateState.download.phase === "downloading" && (
+                  <UpdateDownloadProgressBar download={updateState.download} strings={strings} />
+                )}
+
+                {updateState.download.phase === "error" && (
+                  <div style={{ fontSize: 12.5, fontWeight: 600, color: "#fca5a5" }}>
+                    {getUpdateErrorMessage(updateState.download.errorKind, strings)}
+                  </div>
+                )}
+
+                {updateState.available && (
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+                    {updateState.download.phase === "downloading" ? (
+                      <button type="button" className="q-btn" onClick={onCancelUpdateDownload}>
+                        {strings.updateCancelBtn}
+                      </button>
+                    ) : (
+                      <>
+                        <button type="button" className="q-btn primary" onClick={onStartOrInstallUpdate}>
+                          <Download size={15} />
+                          <span>
+                            {updateState.download.phase === "ready"
+                              ? strings.updateDownloadReadyBtn
+                              : updateState.download.phase === "error"
+                                ? strings.updateRetryBtn
+                                : strings.updateBtn}
+                          </span>
+                        </button>
+                        <button type="button" className="q-btn" onClick={onOpenUpdateWhatsNew}>
+                          {strings.updateWhatsNewBtn}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* What's new after update toggle */}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 14,
+                    paddingTop: 10,
+                    borderTop: "1px solid var(--q-border)",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, color: "#fff" }}>
+                      {strings.updateWhatsNewAfterLabel}
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)", marginTop: 2 }}>
+                      {strings.updateWhatsNewAfterDesc}
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={updateState.showWhatsNewAfterUpdate}
+                    onChange={onSetShowWhatsNewAfterUpdate}
+                  />
+                </div>
+              </section>
+
+              <section className="q-glass-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <h2 className="q-serif-title" style={{ fontSize: 20 }}>
                 {strings.aboutTitle}
               </h2>
@@ -3201,6 +3372,7 @@ export function SettingsView({
                 </div>
               </div>
             </section>
+            </>
           )}
         </div>
       </div>

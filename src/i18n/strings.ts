@@ -460,6 +460,44 @@ export interface QuernStrings {
   appIconExeNote: string;
   aboutTagline: string;
   aboutTechDetailsLabel: string;
+  updateCardTitle: string;
+  updateCurrentVersionLabel: string;
+  updateLatestVersionLabel: string;
+  updateChannelLabel: string;
+  updateChannelStable: string;
+  updateChannelBeta: string;
+  updateCheckNowBtn: string;
+  updateCheckingLabel: string;
+  updateAvailableTitle: string;
+  updateUpToDate: string;
+  updateFoundStatus: string;
+  updateErrorRateLimit: string;
+  updateErrorNetwork: string;
+  updateBtn: string;
+  updateDownloadReadyBtn: string;
+  updateWhatsNewBtn: string;
+  updateLaterBtn: string;
+  updateCancelBtn: string;
+  updateCloseBtn: string;
+  updateRetryBtn: string;
+  updateInstallNowBtn: string;
+  updateDownloadingLabel: string;
+  updateBannerTitle: string;
+  updateBannerSubtitle: string;
+  updateWhatsNewTitle: string;
+  updateWhatsNewAfterLabel: string;
+  updateWhatsNewAfterDesc: string;
+  updateWhatsNewEmpty: string;
+  updateGotItBtn: string;
+  updatePrereleaseBadge: string;
+  updateInstallConfirmTitle: string;
+  updateInstallConfirmBody: string;
+  updateSmartScreenNote: string;
+  updateErrorDownloadFailed: string;
+  updateErrorSizeMismatch: string;
+  updateErrorDigestMismatch: string;
+  updateErrorInvalidHost: string;
+  updateErrorInstallerUnavailable: string;
 }
 
 const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
@@ -875,6 +913,44 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     appIconExeNote: "Changes take effect immediately while running. The shortcut and .exe icon change only with a new install.",
     aboutTagline: "Client-only native Windows media player",
     aboutTechDetailsLabel: "Technical details",
+    updateCardTitle: "Updates",
+    updateCurrentVersionLabel: "Current version",
+    updateLatestVersionLabel: "Latest available",
+    updateChannelLabel: "Update channel",
+    updateChannelStable: "Stable",
+    updateChannelBeta: "Beta (includes prereleases)",
+    updateCheckNowBtn: "Check now",
+    updateCheckingLabel: "Checking for updates…",
+    updateAvailableTitle: "Update available: v{version}",
+    updateUpToDate: "You're up to date.",
+    updateFoundStatus: "Version v{version} is available.",
+    updateErrorRateLimit: "GitHub API rate limit reached. Please try again later.",
+    updateErrorNetwork: "Could not check for updates. Check your connection and try again.",
+    updateBtn: "Update",
+    updateDownloadReadyBtn: "Install update",
+    updateWhatsNewBtn: "What's new",
+    updateLaterBtn: "Later",
+    updateCancelBtn: "Cancel",
+    updateCloseBtn: "Close",
+    updateRetryBtn: "Retry",
+    updateInstallNowBtn: "Install now",
+    updateDownloadingLabel: "Downloading… {pct}% ({size})",
+    updateBannerTitle: "Quern Windows v{version} is available",
+    updateBannerSubtitle: "View what's new or download the installer.",
+    updateWhatsNewTitle: "What's new in v{version}",
+    updateWhatsNewAfterLabel: "Show \"What's new\" after updating",
+    updateWhatsNewAfterDesc: "Display release notes once the first time a new version starts.",
+    updateWhatsNewEmpty: "No release notes were provided for this version.",
+    updateGotItBtn: "Got it",
+    updatePrereleaseBadge: "Prerelease",
+    updateInstallConfirmTitle: "Install Quern Windows v{version}?",
+    updateInstallConfirmBody: "The setup wizard will open and Quern will close so files can be replaced. Nothing installs silently.",
+    updateSmartScreenNote: "Windows may show a SmartScreen warning because this installer is not code-signed. If prompted, choose More info, then Run anyway.",
+    updateErrorDownloadFailed: "Download failed. Please try again.",
+    updateErrorSizeMismatch: "Downloaded file size did not match the release. The file was deleted.",
+    updateErrorDigestMismatch: "Downloaded file SHA-256 verification failed. The file was deleted.",
+    updateErrorInvalidHost: "Download blocked: redirect left GitHub hosts.",
+    updateErrorInstallerUnavailable: "The verified installer file is not available.",
   },
   ar: {
     brand: "QUERN",
@@ -1288,6 +1364,44 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     appIconExeNote: "يُطبّق التغيير فوراً أثناء التشغيل. أيقونة الاختصار وملف .exe تتغيّر فقط مع تثبيت جديد.",
     aboutTagline: "مشغّل وسائط أصلي لنظام Windows (عميل فقط)",
     aboutTechDetailsLabel: "تفاصيل تقنية",
+    updateCardTitle: "التحديثات",
+    updateCurrentVersionLabel: "الإصدار الحالي",
+    updateLatestVersionLabel: "أحدث إصدار متاح",
+    updateChannelLabel: "قناة التحديثات",
+    updateChannelStable: "مستقر (Stable)",
+    updateChannelBeta: "تجريبي (Beta، يشمل الإصدارات المسبقة)",
+    updateCheckNowBtn: "التحقق الآن",
+    updateCheckingLabel: "جارٍ التحقق من التحديثات…",
+    updateAvailableTitle: "تحديث متاح: v{version}",
+    updateUpToDate: "التطبيق محدّث إلى آخر إصدار.",
+    updateFoundStatus: "الإصدار v{version} متاح الآن.",
+    updateErrorRateLimit: "تم بلوغ حد طلبات GitHub. حاول مجدداً لاحقاً.",
+    updateErrorNetwork: "تعذّر التحقق من التحديثات. تحقق من الاتصال وحاول مجدداً.",
+    updateBtn: "تحديث",
+    updateDownloadReadyBtn: "تثبيت التحديث",
+    updateWhatsNewBtn: "ما الجديد",
+    updateLaterBtn: "لاحقاً",
+    updateCancelBtn: "إلغاء",
+    updateCloseBtn: "إغلاق",
+    updateRetryBtn: "إعادة المحاولة",
+    updateInstallNowBtn: "تثبيت الآن",
+    updateDownloadingLabel: "جارٍ التنزيل… {pct}% ({size})",
+    updateBannerTitle: "يتوفر تحديث Quern Windows v{version}",
+    updateBannerSubtitle: "اعرض الجديد في الإصدار أو نزّل ملف التثبيت.",
+    updateWhatsNewTitle: "ما الجديد في v{version}",
+    updateWhatsNewAfterLabel: "عرض «ما الجديد» بعد التحديث",
+    updateWhatsNewAfterDesc: "إظهار ملاحظات الإصدار مرة واحدة عند أول تشغيل بعد التحديث.",
+    updateWhatsNewEmpty: "لا توجد ملاحظات إصدار لهذا التحديث.",
+    updateGotItBtn: "حسناً",
+    updatePrereleaseBadge: "نسخة تجريبية",
+    updateInstallConfirmTitle: "تثبيت Quern Windows v{version}؟",
+    updateInstallConfirmBody: "سيتم فتح معالج التثبيت وإغلاق Quern لاستبدال الملفات. لن يتم التثبيت بصمت.",
+    updateSmartScreenNote: "قد يعرض Windows تحذير SmartScreen لأن ملف التثبيت غير موقّع رقمياً. إذا ظهر التحذير اختر مزيد من المعلومات ثم تشغيل على أي حال.",
+    updateErrorDownloadFailed: "فشل التنزيل. حاول مجدداً.",
+    updateErrorSizeMismatch: "حجم الملف المنزّل لا يطابق الإصدار. تم حذف الملف.",
+    updateErrorDigestMismatch: "فشل التحقق من بصمة SHA-256 للملف المنزّل. تم حذف الملف.",
+    updateErrorInvalidHost: "تم حظر التنزيل: إعادة التوجيه خارج نطاق GitHub.",
+    updateErrorInstallerUnavailable: "ملف التثبيت الذي تم التحقق منه غير متاح.",
   },
 };
 

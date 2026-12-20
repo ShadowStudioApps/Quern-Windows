@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { DetectedSkipSegments } from "./skipSegments";
+import {
+  DEFAULT_UPDATE_STATE,
+  PublicUpdateState,
+  UpdateChannel,
+  UpdateProgressSnapshot,
+} from "./updatePolicy";
 import { resolveAppIconOption } from "./appIcons";
 import { migrateBackgroundKey, resolveThemePreset } from "./themes";
 import {
@@ -1222,4 +1229,68 @@ export async function fetchIntroDbSegments(params: {
   } catch {
     return null;
   }
+}
+
+// =========================================================================
+// In-App Updater (Step 16)
+// =========================================================================
+
+export async function updateGetState(): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) return DEFAULT_UPDATE_STATE;
+  try {
+    return await invoke<PublicUpdateState>("update_get_state");
+  } catch {
+    return DEFAULT_UPDATE_STATE;
+  }
+}
+
+export async function updateSetChannel(channel: UpdateChannel): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) return { ...DEFAULT_UPDATE_STATE, channel };
+  return invoke<PublicUpdateState>("update_set_channel", { channel });
+}
+
+export async function updateSetShowWhatsNew(enabled: boolean): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) {
+    return { ...DEFAULT_UPDATE_STATE, showWhatsNewAfterUpdate: enabled };
+  }
+  return invoke<PublicUpdateState>("update_set_show_whats_new", { enabled });
+}
+
+export async function updateCheck(manual: boolean): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) return DEFAULT_UPDATE_STATE;
+  return invoke<PublicUpdateState>("update_check", { manual });
+}
+
+export async function updateDismiss(version: string): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) return DEFAULT_UPDATE_STATE;
+  return invoke<PublicUpdateState>("update_dismiss", { version });
+}
+
+export async function updateDownloadStart(): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) return DEFAULT_UPDATE_STATE;
+  return invoke<PublicUpdateState>("update_download_start");
+}
+
+export async function updateDownloadCancel(): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) return DEFAULT_UPDATE_STATE;
+  return invoke<PublicUpdateState>("update_download_cancel");
+}
+
+export async function updateInstallAndExit(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("update_install_and_exit");
+}
+
+export async function updateConsumePostUpdate(): Promise<PublicUpdateState> {
+  if (!isTauriRuntime()) return DEFAULT_UPDATE_STATE;
+  return invoke<PublicUpdateState>("update_consume_post_update");
+}
+
+export async function listenUpdateProgress(
+  handler: (snap: UpdateProgressSnapshot) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateProgressSnapshot>("update://progress", (event) => {
+    handler(event.payload);
+  });
 }

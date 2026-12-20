@@ -22,6 +22,7 @@ import { ProfileBackgroundLayer } from "./components/ProfileBackground";
 import { ProfilePicker } from "./components/ProfilePicker";
 import { SettingsSection, SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
+import { UpdateInstallConfirmDialog, WhatsNewDialog } from "./components/UpdateDialogs";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WebDavBrowserModal } from "./components/WebDavBrowserModal";
 import {
@@ -106,8 +107,25 @@ import {
   searchTmdbTitles,
   setWindowAppIcon,
   serversList,
+  updateCheck,
+  updateConsumePostUpdate,
+  updateDismiss,
+  updateDownloadCancel,
+  updateDownloadStart,
+  updateGetState,
+  updateInstallAndExit,
+  updateSetChannel,
+  updateSetShowWhatsNew,
+  listenUpdateProgress,
   WebDavEntry,
 } from "./data/storage";
+import {
+  DEFAULT_UPDATE_STATE,
+  getUpdateEntriesForDialog,
+  PublicUpdateState,
+  shouldShowUpdateDot,
+  UpdateChannel,
+} from "./data/updatePolicy";
 import {
   INSTANT_DEBOUNCE_MS,
   normalizedArabicFallbackQuery,
@@ -212,6 +230,12 @@ export function App() {
   const scrollByTabRef = useRef<Record<string, number>>({});
   const focusedCardKeyByTabRef = useRef<Record<string, string>>({});
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Step 16: In-app updater state (separate from DesktopState / sync / backups)
+  const [appUpdate, setAppUpdate] = useState<PublicUpdateState>(DEFAULT_UPDATE_STATE);
+  const [showUpdateWhatsNew, setShowUpdateWhatsNew] = useState(false);
+  const [showInstallConfirm, setShowInstallConfirm] = useState(false);
+  const lastDownloadPhaseRef = useRef<string>("idle");
 
   const isTauriEnv = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -438,12 +462,13 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
-      const [loadedState, acc, info, sm, recovery] = await Promise.all([
+      const [loadedState, acc, info, sm, recovery, upd] = await Promise.all([
         loadDesktopState(),
         getAccountState(),
         getRuntimeInfo(),
         getSafeModeStatus(),
         consumeCrashRecovery(),
+        updateGetState(),
       ]);
 
       // v1.12.0 startup cleanup: drop placeholder successes from Source Memory
@@ -460,6 +485,8 @@ export function App() {
       setAccount(acc);
       setRuntime(info);
       setSafeMode(sm);
+      setAppUpdate(upd);
+      lastDownloadPhaseRef.current = upd.download.phase;
       setPickerOpen(cleanState.profiles.length > 1);
       setIsLaunchGate(true);
       setUnlockedProfileId(null);
@@ -483,8 +510,77 @@ export function App() {
           }
         });
       }
+      // Step 16: Automatic update check at most once every 12h (skipped in Safe Mode, silent on error)
+      if (!sm.safeModeActive) {
+        void updateCheck(false).then((nextUpd) => {
+          setAppUpdate(nextUpd);
+        });
+      }
     })();
   }, [reloadHomeCatalogs]);
+
+  // Step 16: Subscribe to live download progress events from Rust
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void listenUpdateProgress((snap) => {
+      const prevPhase = lastDownloadPhaseRef.current;
+      lastDownloadPhaseRef.current = snap.phase;
+      setAppUpdate((prev) => ({ ...prev, download: snap }));
+      if (snap.phase === "ready" && prevPhase !== "ready") {
+        setShowInstallConfirm(true);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleCheckUpdateManual = useCallback(() => {
+    setAppUpdate((prev) => ({ ...prev, checking: true, manualResult: null }));
+    void updateCheck(true)
+      .then((next) => setAppUpdate(next))
+      .catch(() => setAppUpdate((prev) => ({ ...prev, checking: false })));
+  }, []);
+
+  const handleSetUpdateChannel = useCallback((channel: UpdateChannel) => {
+    void updateSetChannel(channel).then((next) => setAppUpdate(next));
+  }, []);
+
+  const handleSetShowWhatsNewAfterUpdate = useCallback((enabled: boolean) => {
+    void updateSetShowWhatsNew(enabled).then((next) => setAppUpdate(next));
+  }, []);
+
+  const handleStartOrInstallUpdate = useCallback(() => {
+    if (!appUpdate.available) return;
+    if (appUpdate.download.phase === "ready") {
+      setShowUpdateWhatsNew(false);
+      setShowInstallConfirm(true);
+      return;
+    }
+    setShowUpdateWhatsNew(false);
+    void updateDownloadStart().then((next) => setAppUpdate(next));
+  }, [appUpdate.available, appUpdate.download.phase]);
+
+  const handleCancelUpdateDownload = useCallback(() => {
+    void updateDownloadCancel().then((next) => setAppUpdate(next));
+  }, []);
+
+  const handleDismissUpdate = useCallback((version: string) => {
+    void updateDismiss(version).then((next) => setAppUpdate(next));
+  }, []);
+
+  const handleConfirmInstallUpdate = useCallback(() => {
+    setShowInstallConfirm(false);
+    void updateInstallAndExit().catch(() => {
+      void updateGetState().then((next) => setAppUpdate(next));
+    });
+  }, []);
+
+  const handleConsumePostUpdate = useCallback(() => {
+    void updateConsumePostUpdate().then((next) => setAppUpdate(next));
+  }, []);
 
   // Safe Mode stability timer: 10 seconds on Home clears early_crash_count
   useEffect(() => {
@@ -1644,6 +1740,7 @@ export function App() {
             navigationStyle={state.navigationStyle}
             sidebarAutoHide={state.sidebarAutoHide}
             amoledPureBlack={effectiveAmoled}
+            showUpdateDot={shouldShowUpdateDot(appUpdate)}
             strings={strings}
             onSelectTab={(nextTab) => {
               setSelectedMedia(null);
@@ -1772,6 +1869,7 @@ export function App() {
                 hasAddons={hasEnabledAddons || hasEnabledServers || catalogRows.length > 0}
                 homePrefs={state.homePrefs}
                 safeModeActive={safeMode.safeModeActive}
+                updateState={appUpdate}
                 strings={strings}
                 onSelectMedia={handleSelectMediaItem}
                 onResumeProgress={(cw) => void handleResumeFromHome(cw)}
@@ -1780,6 +1878,10 @@ export function App() {
                 onRemoveContinueWatching={handleRemoveContinueWatching}
                 onMarkContinueWatchingWatched={handleMarkContinueWatchingWatched}
                 onOpenCollectionFolder={(folder) => setOpenCollectionFolder(folder)}
+                onOpenUpdateWhatsNew={() => setShowUpdateWhatsNew(true)}
+                onStartOrInstallUpdate={handleStartOrInstallUpdate}
+                onCancelUpdateDownload={handleCancelUpdateDownload}
+                onDismissUpdate={handleDismissUpdate}
                 onOpenAccount={() => {
                   setSettingsStartSection("account");
                   setTab("settings");
@@ -1965,6 +2067,7 @@ export function App() {
                 account={account}
                 runtime={runtime}
                 safeMode={safeMode}
+                updateState={appUpdate}
                 unlockedProfileId={unlockedProfileId}
                 strings={strings}
                 initialSection={settingsStartSection}
@@ -2014,6 +2117,12 @@ export function App() {
                   });
                 }}
                 onRestartNormally={() => void handleRestartNormally()}
+                onCheckUpdate={handleCheckUpdateManual}
+                onSetUpdateChannel={handleSetUpdateChannel}
+                onSetShowWhatsNewAfterUpdate={handleSetShowWhatsNewAfterUpdate}
+                onOpenUpdateWhatsNew={() => setShowUpdateWhatsNew(true)}
+                onStartOrInstallUpdate={handleStartOrInstallUpdate}
+                onCancelUpdateDownload={handleCancelUpdateDownload}
               />
             )}
           </main>
@@ -2184,6 +2293,52 @@ export function App() {
           }}
         />
       )}
+
+      {/* Step 16: Pre-update What's new dialog */}
+      {showUpdateWhatsNew && appUpdate.available && (
+        <WhatsNewDialog
+          version={appUpdate.available.version}
+          entries={getUpdateEntriesForDialog(appUpdate.available)}
+          strings={strings}
+          primaryLabel={
+            appUpdate.download.phase === "ready"
+              ? strings.updateDownloadReadyBtn
+              : strings.updateBtn
+          }
+          secondaryLabel={strings.updateLaterBtn}
+          onPrimary={handleStartOrInstallUpdate}
+          onSecondary={() => setShowUpdateWhatsNew(false)}
+          onClose={() => setShowUpdateWhatsNew(false)}
+        />
+      )}
+
+      {/* Step 16: One-time post-update What's new dialog */}
+      {!showUpdateWhatsNew &&
+        !showInstallConfirm &&
+        !pickerOpen &&
+        !playback &&
+        appUpdate.pendingPostUpdate && (
+          <WhatsNewDialog
+            version={appUpdate.pendingPostUpdate.version}
+            entries={appUpdate.pendingPostUpdate.entries}
+            strings={strings}
+            primaryLabel={strings.updateGotItBtn}
+            onPrimary={handleConsumePostUpdate}
+            onClose={handleConsumePostUpdate}
+          />
+        )}
+
+      {/* Step 16: User-consent-only install confirmation with SmartScreen warning */}
+      {showInstallConfirm &&
+        appUpdate.available &&
+        appUpdate.download.phase === "ready" && (
+          <UpdateInstallConfirmDialog
+            version={appUpdate.available.version}
+            strings={strings}
+            onConfirm={handleConfirmInstallUpdate}
+            onLater={() => setShowInstallConfirm(false)}
+          />
+        )}
     </div>
   );
 }

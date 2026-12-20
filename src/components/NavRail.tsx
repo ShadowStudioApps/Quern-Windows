@@ -15,6 +15,7 @@ export function NavRail({
   navigationStyle = "SIDEBAR_LEFT",
   sidebarAutoHide = false,
   amoledPureBlack = false,
+  showUpdateDot = false,
   strings,
   onSelectTab,
   onOpenProfiles,
@@ -25,6 +26,7 @@ export function NavRail({
   navigationStyle?: NavigationStyle;
   sidebarAutoHide?: boolean;
   amoledPureBlack?: boolean;
+  showUpdateDot?: boolean;
   strings: QuernStrings;
   onSelectTab: (tab: AppTab) => void;
   onOpenProfiles: () => void;
@@ -66,6 +68,19 @@ export function NavRail({
               >
                 {renderIcon(id, NAV_ICON_SIZE_TOPBAR, active)}
                 <span>{label}</span>
+                {id === "settings" && showUpdateDot && (
+                  <span
+                    data-testid="update-nav-dot"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: "50%",
+                      background: "var(--q-accent)",
+                      boxShadow: "0 0 0 2px rgba(0,0,0,0.45)",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
               </button>
             );
           })}
@@ -109,6 +124,23 @@ export function NavRail({
             >
               {renderIcon(id, collapsed ? NAV_ICON_SIZE_COLLAPSED : NAV_ICON_SIZE_EXPANDED, active)}
               {!collapsed && <span>{label}</span>}
+              {id === "settings" && showUpdateDot && (
+                <span
+                  data-testid="update-nav-dot"
+                  style={{
+                    position: collapsed ? "absolute" : "static",
+                    top: collapsed ? 8 : undefined,
+                    insetInlineEnd: collapsed ? 8 : undefined,
+                    marginInlineStart: collapsed ? 0 : "auto",
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    background: "var(--q-accent)",
+                    boxShadow: "0 0 0 2px rgba(0,0,0,0.45)",
+                    flexShrink: 0,
+                  }}
+                />
+              )}
             </button>
           );
         })}

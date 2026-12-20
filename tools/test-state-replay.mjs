@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  DEFAULT_UPDATE_STATE,
+  formatUpdateBytes,
+  getUpdateEntriesForDialog,
+  parseReleaseEntries,
+  parseReleaseNotesMarkdown,
+  shouldShowHomeUpdateBanner,
+  shouldShowUpdateDot,
+} from "../src/data/updatePolicy.ts";
+import {
   APP_ICON_OPTIONS,
   DEFAULT_APP_ICON,
   getAppIconDef,
@@ -1502,3 +1511,64 @@ console.log("i18n Part C tests passed (1/1)");
   }
 }
 console.log("sidebar & appIcons Fix I1-I4 tests passed (1/1)");
+
+// --- Step 16: updatePolicy tests ---
+{
+  const blocks = parseReleaseNotesMarkdown(
+    "## Highlights\n- Added **in-app updates** with [notes](https://example.com/r)\n1. Safe installer launch\nPlain paragraph"
+  );
+  assert.equal(blocks.length, 4);
+  assert.equal(blocks[0].kind, "heading");
+  assert.equal(blocks[0].text, "Highlights");
+  assert.equal(blocks[1].kind, "bullet");
+  assert.equal(blocks[1].text, "Added in-app updates with notes");
+  assert.ok(blocks[1].spans.some((s) => s.bold && s.text === "in-app updates"));
+  assert.equal(blocks[2].kind, "bullet");
+  assert.equal(blocks[2].text, "Safe installer launch");
+  assert.equal(blocks[3].kind, "paragraph");
+
+  const truncated = parseReleaseNotesMarkdown("- First line\n- Second very long line", 14);
+  assert.equal(truncated.length, 2);
+  assert.ok(truncated[1].text.endsWith("…"));
+
+  const multi = parseReleaseEntries([
+    { version: "1.2.0", publishedDateText: "2026-12-20", releaseNotes: "- Beta item", isPrerelease: true },
+    { version: "1.1.0", publishedDateText: "2026-12-10", releaseNotes: "- Stable item", isPrerelease: false },
+  ]);
+  assert.equal(multi.length, 2);
+  assert.equal(multi[0].version, "1.2.0");
+  assert.equal(multi[0].isPrerelease, true);
+  assert.equal(multi[1].version, "1.1.0");
+
+  assert.equal(formatUpdateBytes(0), "0.0 MB");
+  assert.equal(formatUpdateBytes(5 * 1024 * 1024), "5.0 MB");
+
+  assert.equal(shouldShowUpdateDot(DEFAULT_UPDATE_STATE), false);
+  assert.equal(shouldShowHomeUpdateBanner(DEFAULT_UPDATE_STATE), false);
+
+  const withUpdate = {
+    ...DEFAULT_UPDATE_STATE,
+    available: {
+      version: "1.1.0",
+      tagName: "v1.1.0",
+      publishedAtIso: "2026-12-10T00:00:00Z",
+      publishedDateText: "2026-12-10",
+      releaseNotes: "- Fallback note",
+      assetName: "Quern-Windows-v1.1.0-setup.exe",
+      downloadUrl: "https://github.com/ShadowStudioApps/Quern-Windows/releases/download/v1.1.0/Quern-Windows-v1.1.0-setup.exe",
+      assetSizeBytes: 1024,
+      isPrerelease: false,
+      newerReleases: [],
+    },
+  };
+  assert.equal(shouldShowUpdateDot(withUpdate), true);
+  assert.equal(shouldShowHomeUpdateBanner(withUpdate), true);
+  assert.equal(shouldShowHomeUpdateBanner({ ...withUpdate, dismissedVersion: "1.1.0" }), false);
+  assert.equal(shouldShowUpdateDot({ ...withUpdate, dismissedVersion: "1.1.0" }), true);
+  assert.equal(shouldShowHomeUpdateBanner({ ...withUpdate, dismissedVersion: "1.0.9" }), true);
+
+  const fallbackEntries = getUpdateEntriesForDialog(withUpdate.available);
+  assert.equal(fallbackEntries.length, 1);
+  assert.equal(fallbackEntries[0].releaseNotes, "- Fallback note");
+}
+console.log("updatePolicy Step 16 tests passed (1/1)");

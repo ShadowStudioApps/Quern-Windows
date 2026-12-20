@@ -14,6 +14,7 @@ mod stability;
 mod sync;
 mod tmdb;
 mod trakt;
+mod updater;
 
 use account::{
     load_session, reauthenticate_same_account, sign_in_email_password, PublicAccountState,
@@ -2402,9 +2403,61 @@ fn set_window_app_icon(app: tauri::AppHandle, app_icon: String) -> Result<String
     apply_runtime_app_icon(&app, &app_icon)
 }
 
+// =========================================================================
+// In-App Updater (Step 16: GitHub Releases NSIS installer, user-consent only)
+// =========================================================================
+
+#[tauri::command]
+fn update_get_state() -> updater::PublicUpdateState {
+    updater::get_public_state(&state_dir(), env!("CARGO_PKG_VERSION"))
+}
+
+#[tauri::command]
+fn update_set_channel(channel: updater::UpdateChannel) -> updater::PublicUpdateState {
+    updater::set_channel(&state_dir(), env!("CARGO_PKG_VERSION"), channel)
+}
+
+#[tauri::command]
+fn update_set_show_whats_new(enabled: bool) -> updater::PublicUpdateState {
+    updater::set_show_whats_new_after_update(&state_dir(), env!("CARGO_PKG_VERSION"), enabled)
+}
+
+#[tauri::command]
+async fn update_check(manual: bool) -> updater::PublicUpdateState {
+    let dir = state_dir();
+    let sm = read_safe_mode(&dir);
+    updater::check_for_updates(&dir, env!("CARGO_PKG_VERSION"), manual, sm.safe_mode_active).await
+}
+
+#[tauri::command]
+fn update_dismiss(version: String) -> updater::PublicUpdateState {
+    updater::dismiss_version(&state_dir(), env!("CARGO_PKG_VERSION"), &version)
+}
+
+#[tauri::command]
+fn update_download_start(app: AppHandle) -> updater::PublicUpdateState {
+    updater::start_download(state_dir(), env!("CARGO_PKG_VERSION").to_string(), app)
+}
+
+#[tauri::command]
+fn update_download_cancel(app: AppHandle) -> updater::PublicUpdateState {
+    updater::cancel_download(&state_dir(), env!("CARGO_PKG_VERSION"), &app)
+}
+
+#[tauri::command]
+fn update_install_and_exit(app: AppHandle) -> Result<(), String> {
+    updater::launch_installer_and_exit(&state_dir(), env!("CARGO_PKG_VERSION"), &app)
+}
+
+#[tauri::command]
+fn update_consume_post_update() -> updater::PublicUpdateState {
+    updater::consume_post_update(&state_dir(), env!("CARGO_PKG_VERSION"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
+    updater::on_app_launch(&state_dir(), env!("CARGO_PKG_VERSION"));
     adopt_stored_theme_conversion_on_startup();
     tauri::Builder::default()
         .setup(|app| {
@@ -2548,7 +2601,16 @@ pub fn run() {
             servers_set_enabled,
             servers_delete,
             servers_catalog_rows,
-            servers_browse_webdav
+            servers_browse_webdav,
+            update_get_state,
+            update_set_channel,
+            update_set_show_whats_new,
+            update_check,
+            update_dismiss,
+            update_download_start,
+            update_download_cancel,
+            update_install_and_exit,
+            update_consume_post_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");
