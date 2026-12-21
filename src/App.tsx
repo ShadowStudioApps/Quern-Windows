@@ -21,6 +21,7 @@ import { SingleProfileLaunchPinGate } from "./components/PinKeypadModal";
 import { ProfileBackgroundLayer } from "./components/ProfileBackground";
 import { ProfilePicker } from "./components/ProfilePicker";
 import { SettingsSection, SettingsView } from "./components/SettingsView";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { TitleBar } from "./components/TitleBar";
 import { UpdateInstallConfirmDialog, WhatsNewDialog } from "./components/UpdateDialogs";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
@@ -70,6 +71,7 @@ import {
   pickBestPlayableStream,
 } from "./data/sourceStreamGuard";
 import { requiresSingleProfileLaunchPin } from "./data/pinPolicy";
+import { isTextInputTarget, resolveGlobalShortcut } from "./data/shortcuts";
 import {
   applyPluginFailureTargets,
   LoggedUpdater,
@@ -226,6 +228,8 @@ export function App() {
   const [searchError, setSearchError] = useState(false);
   const searchSessionRef = useRef<SearchSessionState<MediaItem>>(new SearchSessionState("main"));
   const searchTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const scrollByTabRef = useRef<Record<string, number>>({});
   const focusedCardKeyByTabRef = useRef<Record<string, string>>({});
@@ -331,7 +335,8 @@ export function App() {
     };
   }, [isTauriEnv, syncFullscreenState]);
 
-  // Global F11 toggle and conditional Esc exit (only when no player, dialog or text field handles Esc)
+  // Global shortcuts: F11 fullscreen, Ctrl+K / `/` focus Search, `?` shortcuts overlay,
+  // and conditional Esc exit (only when no player, dialog or text field handles Esc).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "F11") {
@@ -339,25 +344,35 @@ export function App() {
         toggleAppFullscreen();
         return;
       }
-      if (e.key === "Escape" && isFullscreen && !playback && !e.defaultPrevented) {
-        if (document.querySelector(".q-modal-backdrop")) return;
-        const active = document.activeElement as HTMLElement | null;
-        if (
-          active &&
-          (active.tagName === "INPUT" ||
-            active.tagName === "TEXTAREA" ||
-            active.tagName === "SELECT" ||
-            active.isContentEditable)
-        ) {
+      if (!playback && !pickerOpen) {
+        const globalAction = resolveGlobalShortcut(e, document.activeElement as HTMLElement | null);
+        if (globalAction === "FOCUS_SEARCH") {
+          e.preventDefault();
+          setSelectedMedia(null);
+          setShowShortcuts(false);
+          setTab("search");
+          window.requestAnimationFrame(() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          });
           return;
         }
+        if (globalAction === "OPEN_SHORTCUTS") {
+          e.preventDefault();
+          setShowShortcuts((v) => !v);
+          return;
+        }
+      }
+      if (e.key === "Escape" && isFullscreen && !playback && !e.defaultPrevented) {
+        if (document.querySelector(".q-modal-backdrop")) return;
+        if (isTextInputTarget(document.activeElement as HTMLElement | null)) return;
         e.preventDefault();
         void setWindowFullscreen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isFullscreen, playback, toggleAppFullscreen, setWindowFullscreen]);
+  }, [isFullscreen, playback, pickerOpen, toggleAppFullscreen, setWindowFullscreen]);
 
   const inDetailsRef = useRef(false);
   const launchTsRef = useRef(Date.now());
@@ -1920,6 +1935,7 @@ export function App() {
                 <div className="q-glass-card" style={{ display: "flex", gap: 10, alignItems: "center" }}>
                   <Search size={18} color="var(--q-text-muted)" />
                   <input
+                    ref={searchInputRef}
                     className="q-input"
                     value={searchQuery}
                     onFocus={() => {
@@ -2123,6 +2139,7 @@ export function App() {
                 onOpenUpdateWhatsNew={() => setShowUpdateWhatsNew(true)}
                 onStartOrInstallUpdate={handleStartOrInstallUpdate}
                 onCancelUpdateDownload={handleCancelUpdateDownload}
+                onOpenShortcuts={() => setShowShortcuts(true)}
               />
             )}
           </main>
@@ -2247,6 +2264,7 @@ export function App() {
           onNextEpisode={(isAutoPlay) =>
             void handleNextEpisode(isAutoPlay ? "ENDED" : "MANUAL")
           }
+          onOpenShortcuts={() => setShowShortcuts(true)}
           onRecordSourceSuccess={(src) =>
             handleRecordSourceSuccess(
               playback.mediaType,
@@ -2339,6 +2357,11 @@ export function App() {
             onLater={() => setShowInstallConfirm(false)}
           />
         )}
+
+      {/* Feature 2: Keyboard shortcuts help overlay */}
+      {showShortcuts && (
+        <ShortcutsModal strings={strings} onClose={() => setShowShortcuts(false)} />
+      )}
     </div>
   );
 }

@@ -11,6 +11,14 @@ import {
   resolvePreferredAudioTrack,
 } from "../src/data/seriesPreferences.ts";
 import {
+  findShortcutConflicts,
+  isTextInputTarget,
+  resolveGlobalShortcut,
+  resolvePlayerShortcut,
+  SHORTCUT_GROUPS,
+  stepPlaybackSpeed,
+} from "../src/data/shortcuts.ts";
+import {
   DEFAULT_UPDATE_STATE,
   formatUpdateBytes,
   getUpdateEntriesForDialog,
@@ -1669,3 +1677,66 @@ console.log("updatePolicy Step 16 tests passed (1/1)");
   );
 }
 console.log("audioLanguage parity tests passed (1/1)");
+
+// --- Feature 2: keyboard shortcuts policy tests ---
+{
+  // No duplicate/conflicting bindings in the same scope
+  const conflicts = findShortcutConflicts(SHORTCUT_GROUPS);
+  assert.deepEqual(conflicts, [], `unexpected shortcut conflicts: ${conflicts.join(", ")}`);
+
+  // Groups cover Player, Navigation, App
+  assert.deepEqual(
+    SHORTCUT_GROUPS.map((g) => g.id),
+    ["player", "navigation", "app"]
+  );
+
+  // Text-input guard
+  assert.equal(isTextInputTarget({ tagName: "INPUT" }), true);
+  assert.equal(isTextInputTarget({ tagName: "textarea" }), true);
+  assert.equal(isTextInputTarget({ tagName: "SELECT" }), true);
+  assert.equal(isTextInputTarget({ tagName: "DIV", isContentEditable: true }), true);
+  assert.equal(isTextInputTarget({ tagName: "DIV" }), false);
+  assert.equal(isTextInputTarget(null), false);
+
+  // Player shortcuts (existing + new)
+  assert.equal(resolvePlayerShortcut({ key: " " }), "TOGGLE_PLAY");
+  assert.equal(resolvePlayerShortcut({ key: "k" }), "TOGGLE_PLAY");
+  assert.equal(resolvePlayerShortcut({ key: "K" }), "TOGGLE_PLAY");
+  assert.equal(resolvePlayerShortcut({ key: "ArrowLeft" }), "SEEK_BACK");
+  assert.equal(resolvePlayerShortcut({ key: "j" }), "SEEK_BACK");
+  assert.equal(resolvePlayerShortcut({ key: "ArrowRight" }), "SEEK_FORWARD");
+  assert.equal(resolvePlayerShortcut({ key: "l" }), "SEEK_FORWARD");
+  assert.equal(resolvePlayerShortcut({ key: "ArrowUp" }), "VOL_UP");
+  assert.equal(resolvePlayerShortcut({ key: "ArrowDown" }), "VOL_DOWN");
+  assert.equal(resolvePlayerShortcut({ key: "m" }), "TOGGLE_MUTE");
+  assert.equal(resolvePlayerShortcut({ key: "f" }), "TOGGLE_FULLSCREEN");
+  assert.equal(resolvePlayerShortcut({ key: "F11" }), "TOGGLE_FULLSCREEN");
+  assert.equal(resolvePlayerShortcut({ key: "c" }), "TOGGLE_SUBTITLES");
+  assert.equal(resolvePlayerShortcut({ key: "v" }, { hasAudioMenu: true }), "TOGGLE_AUDIO");
+  assert.equal(resolvePlayerShortcut({ key: "v" }, { hasAudioMenu: false }), null);
+  assert.equal(resolvePlayerShortcut({ key: "n" }, { hasNextEpisode: true }), "NEXT_EPISODE");
+  assert.equal(resolvePlayerShortcut({ key: "n" }, { hasNextEpisode: false }), null);
+  assert.equal(resolvePlayerShortcut({ key: "[" }), "SPEED_DOWN");
+  assert.equal(resolvePlayerShortcut({ key: "]" }), "SPEED_UP");
+  assert.equal(resolvePlayerShortcut({ key: "i" }), "TOGGLE_INFO");
+  assert.equal(resolvePlayerShortcut({ key: "?" }), "OPEN_SHORTCUTS");
+  // Ctrl+K inside player must NOT toggle play/pause
+  assert.equal(resolvePlayerShortcut({ key: "k", ctrlKey: true }), null);
+  // Ignored inside text inputs
+  assert.equal(resolvePlayerShortcut({ key: " " }, { target: { tagName: "INPUT" } }), null);
+
+  // Global shortcuts
+  assert.equal(resolveGlobalShortcut({ key: "k", ctrlKey: true }, { tagName: "INPUT" }), "FOCUS_SEARCH");
+  assert.equal(resolveGlobalShortcut({ key: "/" }, { tagName: "DIV" }), "FOCUS_SEARCH");
+  assert.equal(resolveGlobalShortcut({ key: "/" }, { tagName: "INPUT" }), null);
+  assert.equal(resolveGlobalShortcut({ key: "?" }, { tagName: "DIV" }), "OPEN_SHORTCUTS");
+  assert.equal(resolveGlobalShortcut({ key: "?" }, { tagName: "TEXTAREA" }), null);
+  assert.equal(resolveGlobalShortcut({ key: "F11" }, { tagName: "INPUT" }), "TOGGLE_FULLSCREEN");
+
+  // Speed stepping clamps cleanly at bounds
+  assert.equal(stepPlaybackSpeed(1, 1), 1.25);
+  assert.equal(stepPlaybackSpeed(1, -1), 0.75);
+  assert.equal(stepPlaybackSpeed(0.5, -1), 0.5);
+  assert.equal(stepPlaybackSpeed(2, 1), 2);
+}
+console.log("shortcuts Feature 2 tests passed (1/1)");

@@ -54,6 +54,10 @@ import {
   traktScrobble,
 } from "../data/storage";
 import {
+  resolvePlayerShortcut,
+  stepPlaybackSpeed,
+} from "../data/shortcuts";
+import {
   matchPreferredTrack,
   resolvePreferredAudioTrack,
   SeriesPreference,
@@ -139,6 +143,7 @@ export function VideoPlayerModal({
   onSaveSeriesSubtitlePref,
   onRecordCodecOutcome,
   onNextEpisode,
+  onOpenShortcuts,
   onRecordSourceSuccess,
   onUpdateSubtitlePrefs,
   onSaveProgress,
@@ -175,6 +180,7 @@ export function VideoPlayerModal({
   onSaveSeriesSubtitlePref?: (disabled: boolean, lang: string | null, label: string | null) => void;
   onRecordCodecOutcome?: (source: StreamSource, succeeded: boolean) => void;
   onNextEpisode?: (isAutoPlay?: boolean) => void;
+  onOpenShortcuts?: () => void;
   onRecordSourceSuccess?: (source: StreamSource) => void;
   onUpdateSubtitlePrefs: (patch: Partial<SubtitlePreferences>) => void;
   onSaveProgress: (positionMs: number, durationMs: number) => void;
@@ -1052,36 +1058,74 @@ export function VideoPlayerModal({
         }
         return;
       }
+      const action = resolvePlayerShortcut(e, {
+        hasAudioMenu: audioTracks.length > 0,
+        hasNextEpisode: Boolean(hasNextEpisode && onNextEpisode),
+        target: e.target as HTMLElement | null,
+      });
+      if (!action) return;
       onUserInput?.();
-      if (e.key === " ") {
-        e.preventDefault();
-        togglePlay();
-      } else if (e.key === "ArrowRight") {
-        e.preventDefault();
-        seekBy(playbackPrefs.skipStepSec);
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        seekBy(-playbackPrefs.skipStepSec);
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setMuted(false);
-        setVolume((v) => Math.min(1, Number((v + 0.1).toFixed(2))));
-        bumpHud();
-      } else if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setVolume((v) => Math.max(0, Number((v - 0.1).toFixed(2))));
-        bumpHud();
-      } else if (e.key === "m" || e.key === "M") {
-        setMuted((m) => !m);
-        bumpHud();
-      } else if (e.key === "f" || e.key === "F") {
-        toggleFullscreen();
-      } else if (e.key === "c" || e.key === "C") {
-        setOpenPanel((p) => (p === "subtitles" ? null : "subtitles"));
-        setHudVisible(true);
-      } else if (e.key === "i" || e.key === "I") {
-        setShowPlaybackInfo((v) => !v);
-        setHudVisible(true);
+      switch (action) {
+        case "TOGGLE_PLAY":
+          e.preventDefault();
+          togglePlay();
+          break;
+        case "SEEK_FORWARD":
+          e.preventDefault();
+          seekBy(playbackPrefs.skipStepSec);
+          break;
+        case "SEEK_BACK":
+          e.preventDefault();
+          seekBy(-playbackPrefs.skipStepSec);
+          break;
+        case "VOL_UP":
+          e.preventDefault();
+          setMuted(false);
+          setVolume((v) => Math.min(1, Number((v + 0.1).toFixed(2))));
+          bumpHud();
+          break;
+        case "VOL_DOWN":
+          e.preventDefault();
+          setVolume((v) => Math.max(0, Number((v - 0.1).toFixed(2))));
+          bumpHud();
+          break;
+        case "TOGGLE_MUTE":
+          setMuted((m) => !m);
+          bumpHud();
+          break;
+        case "TOGGLE_FULLSCREEN":
+          e.preventDefault();
+          toggleFullscreen();
+          break;
+        case "TOGGLE_SUBTITLES":
+          setOpenPanel((p) => (p === "subtitles" ? null : "subtitles"));
+          setHudVisible(true);
+          break;
+        case "TOGGLE_AUDIO":
+          setOpenPanel((p) => (p === "audio" ? null : "audio"));
+          setHudVisible(true);
+          break;
+        case "NEXT_EPISODE":
+          if (hasNextEpisode && onNextEpisode) {
+            onNextEpisode(false);
+          }
+          break;
+        case "SPEED_DOWN":
+          setSpeed((s) => stepPlaybackSpeed(s, -1));
+          bumpHud();
+          break;
+        case "SPEED_UP":
+          setSpeed((s) => stepPlaybackSpeed(s, 1));
+          bumpHud();
+          break;
+        case "TOGGLE_INFO":
+          setShowPlaybackInfo((v) => !v);
+          setHudVisible(true);
+          break;
+        case "OPEN_SHORTCUTS":
+          e.preventDefault();
+          onOpenShortcuts?.();
+          break;
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1100,6 +1144,10 @@ export function VideoPlayerModal({
     toggleFullscreen,
     bumpHud,
     onUserInput,
+    audioTracks.length,
+    hasNextEpisode,
+    onNextEpisode,
+    onOpenShortcuts,
   ]);
 
   // Part C: Load series episodes lazily for the in-player Episodes panel

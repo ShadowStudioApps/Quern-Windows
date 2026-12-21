@@ -503,6 +503,27 @@ export interface QuernStrings {
   prefAudioLangLabel: string;
   prefAudioLangDesc: string;
   audioLangOriginal: string;
+  shortcutsTitle: string;
+  shortcutsGroupPlayer: string;
+  shortcutsGroupNavigation: string;
+  shortcutsGroupApp: string;
+  shortcutPlayPause: string;
+  shortcutSeekBack: string;
+  shortcutSeekForward: string;
+  shortcutVolumeUp: string;
+  shortcutVolumeDown: string;
+  shortcutMute: string;
+  shortcutFullscreen: string;
+  shortcutSubtitles: string;
+  shortcutAudio: string;
+  shortcutNextEpisode: string;
+  shortcutSpeedDown: string;
+  shortcutSpeedUp: string;
+  shortcutPlaybackInfo: string;
+  shortcutBackExit: string;
+  shortcutFocusSearch: string;
+  shortcutExitOrClose: string;
+  shortcutOpenHelp: string;
 }
 
 const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
@@ -961,6 +982,27 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     prefAudioLangLabel: "Preferred Audio Language",
     prefAudioLangDesc: "Used when a series has no saved audio choice. Original keeps the stream's default track.",
     audioLangOriginal: "Original Audio",
+    shortcutsTitle: "Keyboard Shortcuts",
+    shortcutsGroupPlayer: "Player",
+    shortcutsGroupNavigation: "Navigation",
+    shortcutsGroupApp: "App",
+    shortcutPlayPause: "Play / Pause",
+    shortcutSeekBack: "Seek backward",
+    shortcutSeekForward: "Seek forward",
+    shortcutVolumeUp: "Volume up",
+    shortcutVolumeDown: "Volume down",
+    shortcutMute: "Mute / Unmute",
+    shortcutFullscreen: "Toggle full screen",
+    shortcutSubtitles: "Subtitles menu",
+    shortcutAudio: "Audio tracks menu",
+    shortcutNextEpisode: "Next episode",
+    shortcutSpeedDown: "Decrease speed",
+    shortcutSpeedUp: "Increase speed",
+    shortcutPlaybackInfo: "Playback info",
+    shortcutBackExit: "Close layer / Exit player",
+    shortcutFocusSearch: "Focus Search",
+    shortcutExitOrClose: "Exit full screen / Close dialog",
+    shortcutOpenHelp: "Show keyboard shortcuts",
   },
   ar: {
     brand: "QUERN",
@@ -1417,6 +1459,27 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     prefAudioLangLabel: "لغة الصوت المفضّلة",
     prefAudioLangDesc: "تُستخدم عندما لا يكون للمسلسل اختيار صوت محفوظ. الصوت الأصلي يُبقي المسار الافتراضي.",
     audioLangOriginal: "الصوت الأصلي",
+    shortcutsTitle: "اختصارات لوحة المفاتيح",
+    shortcutsGroupPlayer: "المشغّل",
+    shortcutsGroupNavigation: "التنقّل",
+    shortcutsGroupApp: "التطبيق",
+    shortcutPlayPause: "تشغيل / إيقاف مؤقت",
+    shortcutSeekBack: "تقديم للخلف",
+    shortcutSeekForward: "تقديم للأمام",
+    shortcutVolumeUp: "رفع الصوت",
+    shortcutVolumeDown: "خفض الصوت",
+    shortcutMute: "كتم / إلغاء الكتم",
+    shortcutFullscreen: "تبديل ملء الشاشة",
+    shortcutSubtitles: "قائمة الترجمة",
+    shortcutAudio: "قائمة مسارات الصوت",
+    shortcutNextEpisode: "الحلقة التالية",
+    shortcutSpeedDown: "تقليل السرعة",
+    shortcutSpeedUp: "زيادة السرعة",
+    shortcutPlaybackInfo: "معلومات التشغيل",
+    shortcutBackExit: "إغلاق طبقة / الخروج من المشغّل",
+    shortcutFocusSearch: "الانتقال إلى البحث",
+    shortcutExitOrClose: "الخروج من ملء الشاشة / إغلاق النافذة",
+    shortcutOpenHelp: "عرض اختصارات لوحة المفاتيح",
   },
 };
 

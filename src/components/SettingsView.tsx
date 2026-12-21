@@ -9,6 +9,7 @@ import {
   Folder,
   Image,
   Info,
+  Keyboard,
   Lock,
   LogOut,
   Pencil,
@@ -190,6 +191,7 @@ export function SettingsView({
   onOpenUpdateWhatsNew,
   onStartOrInstallUpdate,
   onCancelUpdateDownload,
+  onOpenShortcuts,
 }: {
   state: DesktopState;
   account: PublicAccountState;
@@ -217,6 +219,7 @@ export function SettingsView({
   onOpenUpdateWhatsNew: () => void;
   onStartOrInstallUpdate: () => void;
   onCancelUpdateDownload: () => void;
+  onOpenShortcuts?: () => void;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [addonsSubTab, setAddonsSubTab] = useState<"addons" | "plugins" | "servers">("addons");
@@ -3385,6 +3388,12 @@ export function SettingsView({
                   <Info size={15} />
                   <span>{strings.licensesBtn}</span>
                 </button>
+                {onOpenShortcuts && (
+                  <button className="q-btn" onClick={onOpenShortcuts}>
+                    <Keyboard size={15} />
+                    <span>{strings.shortcutsTitle}</span>
+                  </button>
+                )}
               </div>
 
               <div

@@ -16,6 +16,7 @@ mod sync;
 mod tmdb;
 mod trakt;
 mod updater;
+mod window_state;
 
 use account::{
     load_session, reauthenticate_same_account, sign_in_email_password, PublicAccountState,
@@ -2500,6 +2501,9 @@ pub fn run() {
         .setup(|app| {
             let saved = read_state_from_disk();
             let _ = apply_runtime_app_icon(app.handle(), &saved.app_icon);
+            if let Some(win) = app.get_webview_window("main") {
+                window_state::restore_window_state(&win, &state_dir());
+            }
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("quernsrv", |_ctx, request, responder| {
@@ -2528,9 +2532,18 @@ pub fn run() {
             | WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
                     sync_window_bounds(&wv);
+                    if window.label() == "main" {
+                        let flush = matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_));
+                        window_state::capture_and_save(&wv, &state_dir(), flush);
+                    }
                 }
             }
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                if window.label() == "main" {
+                    if let Some(wv) = window.app_handle().get_webview_window("main") {
+                        window_state::capture_and_save(&wv, &state_dir(), true);
+                    }
+                }
                 smtc::clear_smtc();
                 stop_mpv();
             }
