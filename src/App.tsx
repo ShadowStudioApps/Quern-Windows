@@ -109,6 +109,7 @@ import {
   searchTmdbTitles,
   setWindowAppIcon,
   serversList,
+  trayUpdateStrings,
   updateCheck,
   updateConsumePostUpdate,
   updateDismiss,
@@ -636,7 +637,16 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = effectiveLang;
     document.documentElement.dir = isArabic ? "rtl" : "ltr";
-  }, [effectiveLang, isArabic]);
+    void trayUpdateStrings({
+      open: strings.trayOpenLabel,
+      pause: strings.trayPauseLabel,
+      resume: strings.trayResumeLabel,
+      pauseResume: strings.trayPauseResumeLabel,
+      quit: strings.trayQuitLabel,
+      firstHideNotice: strings.trayFirstHideNotice,
+      isRtl: isArabic,
+    });
+  }, [effectiveLang, isArabic, strings]);
 
   const pushTimerRef = useRef<number | null>(null);
   const signedInRef = useRef(false);

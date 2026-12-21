@@ -173,6 +173,7 @@ pub fn sanitize_window_state(
 
 /// Computes the next persisted state while keeping the last known normal
 /// (unmaximized, non-fullscreen) bounds intact.
+#[allow(clippy::too_many_arguments)]
 pub fn merge_window_snapshot(
     prev_normal: Option<SavedWindowState>,
     x: i32,
@@ -182,8 +183,9 @@ pub fn merge_window_snapshot(
     maximized: bool,
     fullscreen: bool,
     minimized: bool,
+    hidden: bool,
 ) -> Option<SavedWindowState> {
-    if minimized {
+    if minimized || hidden {
         return prev_normal;
     }
     if maximized || fullscreen {
@@ -253,6 +255,7 @@ pub fn restore_window_state(window: &WebviewWindow, dir: &Path) {
 }
 
 pub fn capture_and_save(window: &WebviewWindow, dir: &Path, flush_to_disk: bool) {
+    let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
     let maximized = window.is_maximized().unwrap_or(false);
     let fullscreen = window.is_fullscreen().unwrap_or(false);
@@ -271,6 +274,7 @@ pub fn capture_and_save(window: &WebviewWindow, dir: &Path, flush_to_disk: bool)
             maximized,
             fullscreen,
             minimized,
+            !visible,
         );
         if let Some(ref m) = merged {
             *guard = Some(m.clone());
@@ -282,6 +286,16 @@ pub fn capture_and_save(window: &WebviewWindow, dir: &Path, flush_to_disk: bool)
         if let Some(state) = next_opt {
             save_state_to_disk(dir, &state);
         }
+    }
+}
+
+pub fn flush_last_saved_state(dir: &Path) {
+    let state = {
+        let guard = last_normal_slot().lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    };
+    if let Some(s) = state {
+        save_state_to_disk(dir, &s);
     }
 }
 
@@ -391,17 +405,20 @@ mod window_state_tests {
             maximized: false,
             fullscreen: false,
         };
-        let maxed = merge_window_snapshot(Some(normal.clone()), -8, -8, 1920, 1040, true, false, false)
+        let maxed = merge_window_snapshot(Some(normal.clone()), -8, -8, 1920, 1040, true, false, false, false)
             .expect("merged");
         assert_eq!((maxed.x, maxed.y, maxed.width, maxed.height), (120, 90, 1280, 760));
         assert!(maxed.maximized && !maxed.fullscreen);
 
-        let fs = merge_window_snapshot(Some(normal.clone()), 0, 0, 1920, 1080, false, true, false)
+        let fs = merge_window_snapshot(Some(normal.clone()), 0, 0, 1920, 1080, false, true, false, false)
             .expect("merged");
         assert_eq!((fs.x, fs.y, fs.width, fs.height), (120, 90, 1280, 760));
         assert!(fs.fullscreen);
 
-        let mini = merge_window_snapshot(Some(normal.clone()), -32000, -32000, 160, 28, false, false, true);
-        assert_eq!(mini, Some(normal));
+        let mini = merge_window_snapshot(Some(normal.clone()), -32000, -32000, 160, 28, false, false, true, false);
+        assert_eq!(mini, Some(normal.clone()));
+
+        let hidden = merge_window_snapshot(Some(normal.clone()), 0, 0, 100, 100, false, false, false, true);
+        assert_eq!(hidden, Some(normal));
     }
 }

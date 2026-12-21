@@ -15,6 +15,7 @@ mod stability;
 mod sync;
 mod tmdb;
 mod trakt;
+mod tray;
 mod updater;
 mod window_state;
 
@@ -2492,6 +2493,86 @@ fn smtc_clear() {
     smtc::clear_smtc();
 }
 
+// =========================================================================
+// Feature 4: System Tray & Start with Windows (HKCU Run, defaults OFF)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicTraySettings {
+    close_to_tray: bool,
+    keep_playing_in_tray: bool,
+    start_with_windows: bool,
+    tray_notice_shown: bool,
+    autostart_registered: bool,
+}
+
+fn public_tray_settings(dir: &std::path::Path) -> PublicTraySettings {
+    let s = tray::load_settings(dir);
+    PublicTraySettings {
+        close_to_tray: s.close_to_tray,
+        keep_playing_in_tray: s.keep_playing_in_tray,
+        start_with_windows: s.start_with_windows,
+        tray_notice_shown: s.tray_notice_shown,
+        autostart_registered: tray::is_autostart_registered(),
+    }
+}
+
+#[tauri::command]
+fn tray_get_settings() -> PublicTraySettings {
+    public_tray_settings(&state_dir())
+}
+
+#[tauri::command]
+fn tray_set_close_to_tray(enabled: bool) -> PublicTraySettings {
+    let dir = state_dir();
+    let mut s = tray::load_settings(&dir);
+    s.close_to_tray = enabled;
+    tray::save_settings(&dir, &s);
+    public_tray_settings(&dir)
+}
+
+#[tauri::command]
+fn tray_set_keep_playing_in_tray(enabled: bool) -> PublicTraySettings {
+    let dir = state_dir();
+    let mut s = tray::load_settings(&dir);
+    s.keep_playing_in_tray = enabled;
+    tray::save_settings(&dir, &s);
+    public_tray_settings(&dir)
+}
+
+#[tauri::command]
+fn tray_set_start_with_windows(enabled: bool) -> Result<PublicTraySettings, String> {
+    let dir = state_dir();
+    if read_safe_mode(&dir).safe_mode_active {
+        return Err("Start with Windows cannot be changed while in Safe Mode.".to_string());
+    }
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("Failed resolving executable path: {e}"))?
+        .to_string_lossy()
+        .to_string();
+    tray::set_autostart_registry(enabled, &exe_path)?;
+    let mut s = tray::load_settings(&dir);
+    s.start_with_windows = enabled;
+    tray::save_settings(&dir, &s);
+    Ok(public_tray_settings(&dir))
+}
+
+#[tauri::command]
+fn tray_set_playback_state(active: bool, paused: bool) {
+    tray::update_playback_state(active, paused);
+}
+
+#[tauri::command]
+fn tray_update_strings(strings: tray::TrayStrings) {
+    tray::update_strings(strings);
+}
+
+#[tauri::command]
+fn tray_quit_app(app: AppHandle) {
+    tray::quit_app_cleanly(&app, &state_dir());
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
@@ -2499,10 +2580,20 @@ pub fn run() {
     adopt_stored_theme_conversion_on_startup();
     tauri::Builder::default()
         .setup(|app| {
+            let dir = state_dir();
             let saved = read_state_from_disk();
             let _ = apply_runtime_app_icon(app.handle(), &saved.app_icon);
             if let Some(win) = app.get_webview_window("main") {
-                window_state::restore_window_state(&win, &state_dir());
+                window_state::restore_window_state(&win, &dir);
+            }
+            let tray_ready = tray::setup_tray(app.handle(), dir.clone(), &saved.language).is_ok();
+            let args: Vec<String> = std::env::args().collect();
+            let sm = read_safe_mode(&dir);
+            tray::self_heal_autostart_if_needed(&dir, sm.safe_mode_active);
+            if tray::should_hide_on_launch(&args, sm.safe_mode_active, tray_ready) {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
             }
             Ok(())
         })
@@ -2538,11 +2629,54 @@ pub fn run() {
                     }
                 }
             }
-            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+            WindowEvent::CloseRequested { api, .. } => {
+                let dir = state_dir();
+                if window.label() == "main" && !tray::is_allow_close() {
+                    let mut ts = tray::load_settings(&dir);
+                    let decision = tray::decide_close_action(
+                        ts.close_to_tray,
+                        ts.keep_playing_in_tray,
+                        tray::is_playback_active(),
+                        ts.tray_notice_shown,
+                    );
+                    if let tray::CloseDecision::HideToTray {
+                        stop_playback,
+                        show_notice,
+                    } = decision
+                    {
+                        api.prevent_close();
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            // Capture normal bounds BEFORE hiding so hidden state is never saved.
+                            window_state::capture_and_save(&wv, &dir, true);
+                            if stop_playback {
+                                smtc::clear_smtc();
+                                stop_mpv();
+                                tray::update_playback_state(false, false);
+                                use tauri::Emitter;
+                                let _ = window.app_handle().emit(tray::TRAY_STOP_PLAYBACK_EVENT, ());
+                            }
+                            let _ = wv.hide();
+                        }
+                        if show_notice {
+                            ts.tray_notice_shown = true;
+                            tray::save_settings(&dir, &ts);
+                            tray::show_first_hide_notice_async();
+                        }
+                        return;
+                    }
+                }
                 if window.label() == "main" {
                     if let Some(wv) = window.app_handle().get_webview_window("main") {
-                        window_state::capture_and_save(&wv, &state_dir(), true);
+                        window_state::capture_and_save(&wv, &dir, true);
                     }
+                    window_state::flush_last_saved_state(&dir);
+                }
+                smtc::clear_smtc();
+                stop_mpv();
+            }
+            WindowEvent::Destroyed => {
+                if window.label() == "main" {
+                    window_state::flush_last_saved_state(&state_dir());
                 }
                 smtc::clear_smtc();
                 stop_mpv();
@@ -2663,7 +2797,14 @@ pub fn run() {
             update_install_and_exit,
             update_consume_post_update,
             smtc_update,
-            smtc_clear
+            smtc_clear,
+            tray_get_settings,
+            tray_set_close_to_tray,
+            tray_set_keep_playing_in_tray,
+            tray_set_start_with_windows,
+            tray_set_playback_state,
+            tray_update_strings,
+            tray_quit_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");

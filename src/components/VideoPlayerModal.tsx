@@ -33,6 +33,8 @@ import {
   getMediaSubtitles,
   SeekPreviewFrameResult,
   listenSmtcCommand,
+  listenTrayStopPlayback,
+  listenTrayTogglePlay,
   loadSubtitleCues,
   mpvGetState,
   mpvIsAvailable,
@@ -52,6 +54,7 @@ import {
   smtcClear,
   smtcUpdate,
   traktScrobble,
+  traySetPlaybackState,
 } from "../data/storage";
 import {
   resolvePlayerShortcut,
@@ -964,8 +967,33 @@ export function VideoPlayerModal({
   useEffect(() => {
     return () => {
       void smtcClear();
+      void traySetPlaybackState(false, false);
     };
   }, []);
+
+  // Feature 4: Keep tray Pause/Resume menu synced and respond to tray actions
+  useEffect(() => {
+    void traySetPlaybackState(true, !playing);
+  }, [playing]);
+
+  useEffect(() => {
+    let unlistenToggle: (() => void) | null = null;
+    let unlistenStop: (() => void) | null = null;
+    void listenTrayTogglePlay(() => {
+      togglePlay();
+    }).then((fn) => {
+      unlistenToggle = fn;
+    });
+    void listenTrayStopPlayback(() => {
+      handleClose();
+    }).then((fn) => {
+      unlistenStop = fn;
+    });
+    return () => {
+      if (unlistenToggle) unlistenToggle();
+      if (unlistenStop) unlistenStop();
+    };
+  }, [togglePlay, handleClose]);
 
   useEffect(() => {
     let initialCaptured = false;

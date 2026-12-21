@@ -1343,3 +1343,90 @@ export async function listenSmtcCommand(
     handler(event.payload);
   });
 }
+
+// =========================================================================
+// Feature 4: System Tray & Start with Windows
+// =========================================================================
+
+export interface PublicTraySettings {
+  closeToTray: boolean;
+  keepPlayingInTray: boolean;
+  startWithWindows: boolean;
+  trayNoticeShown: boolean;
+  autostartRegistered: boolean;
+}
+
+export const DEFAULT_TRAY_SETTINGS: PublicTraySettings = {
+  closeToTray: false,
+  keepPlayingInTray: false,
+  startWithWindows: false,
+  trayNoticeShown: false,
+  autostartRegistered: false,
+};
+
+export async function trayGetSettings(): Promise<PublicTraySettings> {
+  if (!isTauriRuntime()) return DEFAULT_TRAY_SETTINGS;
+  try {
+    return await invoke<PublicTraySettings>("tray_get_settings");
+  } catch {
+    return DEFAULT_TRAY_SETTINGS;
+  }
+}
+
+export async function traySetCloseToTray(enabled: boolean): Promise<PublicTraySettings> {
+  if (!isTauriRuntime()) return { ...DEFAULT_TRAY_SETTINGS, closeToTray: enabled };
+  return invoke<PublicTraySettings>("tray_set_close_to_tray", { enabled });
+}
+
+export async function traySetKeepPlayingInTray(enabled: boolean): Promise<PublicTraySettings> {
+  if (!isTauriRuntime()) return { ...DEFAULT_TRAY_SETTINGS, keepPlayingInTray: enabled };
+  return invoke<PublicTraySettings>("tray_set_keep_playing_in_tray", { enabled });
+}
+
+export async function traySetStartWithWindows(enabled: boolean): Promise<PublicTraySettings> {
+  if (!isTauriRuntime()) return { ...DEFAULT_TRAY_SETTINGS, startWithWindows: enabled };
+  return invoke<PublicTraySettings>("tray_set_start_with_windows", { enabled });
+}
+
+export async function traySetPlaybackState(active: boolean, paused: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("tray_set_playback_state", { active, paused });
+  } catch {
+    // ignore
+  }
+}
+
+export interface TrayStringsPayload {
+  open: string;
+  pause: string;
+  resume: string;
+  pauseResume: string;
+  quit: string;
+  firstHideNotice: string;
+  isRtl: boolean;
+}
+
+export async function trayUpdateStrings(strings: TrayStringsPayload): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("tray_update_strings", { strings });
+  } catch {
+    // ignore
+  }
+}
+
+export async function trayQuitApp(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("tray_quit_app");
+}
+
+export async function listenTrayTogglePlay(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen("tray://toggle-play", () => handler());
+}
+
+export async function listenTrayStopPlayback(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen("tray://stop-playback", () => handler());
+}

@@ -51,6 +51,7 @@ import {
   backupRestoreV1,
   backupUnlockPreview,
   buildDiagnosticReport,
+  DEFAULT_TRAY_SETTINGS,
   exportQuern1Code,
   exportStateBackup,
   importFromStremio,
@@ -59,6 +60,7 @@ import {
   installAddonUrl,
   installPluginRepo,
   profileVerifyPin,
+  PublicTraySettings,
   recordPluginRepoDeletion,
   recordProgressDeletions,
   refreshAllAddons,
@@ -75,6 +77,11 @@ import {
   TraktPublicStatus,
   traktRequestDeviceCode,
   traktSaveCredentials,
+  trayGetSettings,
+  trayQuitApp,
+  traySetCloseToTray,
+  traySetKeepPlayingInTray,
+  traySetStartWithWindows,
 } from "../data/storage";
 import { APP_LANGUAGES, QuernStrings } from "../i18n/strings";
 import {
@@ -307,6 +314,17 @@ export function SettingsView({
   const [traktExpiresAt, setTraktExpiresAt] = useState<number>(0);
   const [traktBusy, setTraktBusy] = useState(false);
   const [traktMsg, setTraktMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Feature 4: System Tray & Start with Windows settings (both default OFF)
+  const [traySettings, setTraySettings] = useState<PublicTraySettings>(DEFAULT_TRAY_SETTINGS);
+  const [trayErr, setTrayErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (section !== "advanced") return;
+    void trayGetSettings()
+      .then((s) => setTraySettings(s))
+      .catch(() => {});
+  }, [section]);
 
   useEffect(() => {
     void tmdbGetStatus()
@@ -3187,6 +3205,87 @@ export function SettingsView({
                   <Trash2 size={14} />
                   <span>{strings.clearHistoryBtn}</span>
                 </button>
+              </div>
+
+              <div
+                style={{
+                  marginTop: 4,
+                  paddingTop: 14,
+                  borderTop: "1px solid var(--q-border)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 14,
+                }}
+              >
+                <div style={{ fontSize: 15, fontWeight: 700 }}>{strings.traySectionTitle}</div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.closeToTrayLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{strings.closeToTrayDesc}</div>
+                  </div>
+                  <Toggle
+                    checked={traySettings.closeToTray}
+                    onChange={(v) => {
+                      setTrayErr(null);
+                      void traySetCloseToTray(v)
+                        .then((next) => setTraySettings(next))
+                        .catch((e) => setTrayErr(String(e)));
+                    }}
+                  />
+                </div>
+
+                {traySettings.closeToTray && (
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                    <div>
+                      <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.keepPlayingInTrayLabel}</div>
+                      <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{strings.keepPlayingInTrayDesc}</div>
+                    </div>
+                    <Toggle
+                      checked={traySettings.keepPlayingInTray}
+                      onChange={(v) => {
+                        setTrayErr(null);
+                        void traySetKeepPlayingInTray(v)
+                          .then((next) => setTraySettings(next))
+                          .catch((e) => setTrayErr(String(e)));
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.startWithWindowsLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                      {safeMode.safeModeActive ? strings.startWithWindowsSafeMode : strings.startWithWindowsDesc}
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={traySettings.startWithWindows}
+                    onChange={(v) => {
+                      if (safeMode.safeModeActive) return;
+                      setTrayErr(null);
+                      void traySetStartWithWindows(v)
+                        .then((next) => setTraySettings(next))
+                        .catch((e) => setTrayErr(String(e)));
+                    }}
+                  />
+                </div>
+
+                {trayErr && (
+                  <div style={{ fontSize: 12.5, color: "#fca5a5" }}>{trayErr}</div>
+                )}
+
+                <div>
+                  <button
+                    type="button"
+                    className="q-btn danger"
+                    onClick={() => void trayQuitApp()}
+                  >
+                    <LogOut size={14} />
+                    <span>{strings.quitQuernBtn}</span>
+                  </button>
+                </div>
               </div>
             </section>
           )}

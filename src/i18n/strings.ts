@@ -524,6 +524,21 @@ export interface QuernStrings {
   shortcutFocusSearch: string;
   shortcutExitOrClose: string;
   shortcutOpenHelp: string;
+  traySectionTitle: string;
+  closeToTrayLabel: string;
+  closeToTrayDesc: string;
+  keepPlayingInTrayLabel: string;
+  keepPlayingInTrayDesc: string;
+  startWithWindowsLabel: string;
+  startWithWindowsDesc: string;
+  startWithWindowsSafeMode: string;
+  quitQuernBtn: string;
+  trayOpenLabel: string;
+  trayPauseLabel: string;
+  trayResumeLabel: string;
+  trayPauseResumeLabel: string;
+  trayQuitLabel: string;
+  trayFirstHideNotice: string;
 }
 
 const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
@@ -1003,6 +1018,21 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     shortcutFocusSearch: "Focus Search",
     shortcutExitOrClose: "Exit full screen / Close dialog",
     shortcutOpenHelp: "Show keyboard shortcuts",
+    traySectionTitle: "System Tray & Startup",
+    closeToTrayLabel: "Close button minimizes to the tray",
+    closeToTrayDesc: "Keep Quern running in the Windows notification area instead of exiting.",
+    keepPlayingInTrayLabel: "Keep playing when closed to tray",
+    keepPlayingInTrayDesc: "Continue playback in the background when minimized to the tray.",
+    startWithWindowsLabel: "Start with Windows",
+    startWithWindowsDesc: "Launch Quern minimized to the tray when you sign in (per-user, no admin required).",
+    startWithWindowsSafeMode: "Disabled while Safe Mode is active.",
+    quitQuernBtn: "Quit Quern",
+    trayOpenLabel: "Open Quern",
+    trayPauseLabel: "Pause",
+    trayResumeLabel: "Resume",
+    trayPauseResumeLabel: "Pause / Resume",
+    trayQuitLabel: "Quit",
+    trayFirstHideNotice: "Quern is still running in the system tray.\nClick the tray icon to reopen, or right-click and choose Quit to exit.",
   },
   ar: {
     brand: "QUERN",
@@ -1480,6 +1510,21 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     shortcutFocusSearch: "الانتقال إلى البحث",
     shortcutExitOrClose: "الخروج من ملء الشاشة / إغلاق النافذة",
     shortcutOpenHelp: "عرض اختصارات لوحة المفاتيح",
+    traySectionTitle: "شريط النظام وبدء التشغيل",
+    closeToTrayLabel: "زر الإغلاق يصغّر إلى شريط النظام",
+    closeToTrayDesc: "إبقاء Quern يعمل في منطقة الإشعارات بدلاً من إغلاقه.",
+    keepPlayingInTrayLabel: "مواصلة التشغيل عند الإغلاق إلى الشريط",
+    keepPlayingInTrayDesc: "استمرار التشغيل في الخلفية عند تصغير النافذة إلى الشريط.",
+    startWithWindowsLabel: "التشغيل مع Windows",
+    startWithWindowsDesc: "فتح Quern مصغّراً في الشريط عند تسجيل الدخول (للمستخدم الحالي بدون صلاحيات مدير).",
+    startWithWindowsSafeMode: "معطّل أثناء تفعيل الوضع الآمن.",
+    quitQuernBtn: "إنهاء Quern",
+    trayOpenLabel: "فتح Quern",
+    trayPauseLabel: "إيقاف مؤقت",
+    trayResumeLabel: "استئناف",
+    trayPauseResumeLabel: "إيقاف مؤقت / استئناف",
+    trayQuitLabel: "إنهاء",
+    trayFirstHideNotice: "لا يزال Quern يعمل في شريط النظام.\nانقر على أيقونة الشريط لإعادة الفتح، أو انقر بزر الماوس الأيمن واختر إنهاء للخروج.",
   },
 };
 
