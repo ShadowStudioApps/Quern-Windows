@@ -437,4 +437,9 @@ export const DE_STRINGS: Partial<QuernStrings> = {
   updateErrorDigestMismatch: "SHA-256-Prüfung fehlgeschlagen. Die Datei wurde gelöscht.",
   updateErrorInvalidHost: "Download blockiert: Weiterleitung verließ GitHub.",
   updateErrorInstallerUnavailable: "Der geprüfte Installer ist nicht verfügbar.",
+  smtcToggleLabel: "Windows-Mediensteuerung",
+  smtcToggleDesc: "Aktuelle Wiedergabe in Windows anzeigen und per Medientasten oder Headset steuern.",
+  prefAudioLangLabel: "Bevorzugte Audiosprache",
+  prefAudioLangDesc: "Wird verwendet, wenn für eine Serie keine Audiospur gespeichert ist. Originalton behält die Standardspur.",
+  audioLangOriginal: "Originalton",
 };

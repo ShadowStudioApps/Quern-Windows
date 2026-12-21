@@ -437,4 +437,9 @@ export const TR_STRINGS: Partial<QuernStrings> = {
   updateErrorDigestMismatch: "SHA-256 doğrulaması başarısız oldu. Dosya silindi.",
   updateErrorInvalidHost: "İndirme engellendi: yönlendirme GitHub dışına çıktı.",
   updateErrorInstallerUnavailable: "Doğrulanmış yükleyici dosyası bulunamadı.",
+  smtcToggleLabel: "Windows medya denetimleri",
+  smtcToggleDesc: "Oynatılan içeriği Windows'ta göster ve medya tuşları veya kulaklıkla kontrol et.",
+  prefAudioLangLabel: "Tercih Edilen Ses Dili",
+  prefAudioLangDesc: "Bir dizinin kayıtlı ses seçimi olmadığında kullanılır. Orijinal Ses varsayılan parçayı korur.",
+  audioLangOriginal: "Orijinal Ses",
 };

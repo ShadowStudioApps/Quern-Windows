@@ -8,6 +8,7 @@ import {
   UpdateProgressSnapshot,
 } from "./updatePolicy";
 import { resolveAppIconOption } from "./appIcons";
+import { resolveAudioLanguage } from "./seriesPreferences";
 import { migrateBackgroundKey, resolveThemePreset } from "./themes";
 import {
   AccountSyncResult,
@@ -61,7 +62,11 @@ export function normalizeLoadedState(loaded: Partial<DesktopState>): DesktopStat
     progress: loaded.progress ?? [],
     sourceMemory: loaded.sourceMemory ?? [],
     subtitlePrefs: { ...DEFAULT_SUBTITLE_PREFS, ...(loaded.subtitlePrefs ?? {}) },
-    playbackPrefs: { ...DEFAULT_PLAYBACK_PREFS, ...(loaded.playbackPrefs ?? {}) },
+    playbackPrefs: {
+      ...DEFAULT_PLAYBACK_PREFS,
+      ...(loaded.playbackPrefs ?? {}),
+      audioLanguage: resolveAudioLanguage(loaded.playbackPrefs?.audioLanguage),
+    },
     homePrefs: { ...DEFAULT_HOME_PREFS, ...(loaded.homePrefs ?? {}) },
   };
 }
@@ -1291,6 +1296,50 @@ export async function listenUpdateProgress(
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<UpdateProgressSnapshot>("update://progress", (event) => {
+    handler(event.payload);
+  });
+}
+
+// =========================================================================
+// Feature 1: Windows Media Controls (SMTC)
+// =========================================================================
+
+export type SmtcCommandAction = "play" | "pause" | "stop" | "next" | "previous";
+
+export interface SmtcUpdatePayload {
+  active: boolean;
+  title: string;
+  episodeLabel?: string | null;
+  mediaType: string;
+  hasNext: boolean;
+  paused: boolean;
+  positionSec: number;
+  durationSec: number;
+}
+
+export async function smtcUpdate(payload: SmtcUpdatePayload): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("smtc_update", { payload });
+  } catch {
+    // ignore
+  }
+}
+
+export async function smtcClear(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("smtc_clear");
+  } catch {
+    // ignore
+  }
+}
+
+export async function listenSmtcCommand(
+  handler: (action: SmtcCommandAction) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<SmtcCommandAction>("smtc://command", (event) => {
     handler(event.payload);
   });
 }

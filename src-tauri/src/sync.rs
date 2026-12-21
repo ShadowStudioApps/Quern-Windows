@@ -1234,7 +1234,13 @@ pub fn build_settings_desktop_payload(state: &DesktopState, prev_raw: Option<&Va
     values.insert("sidebarAutoHide".into(), json!(state.sidebar_auto_hide));
     values.insert("pluginsEnabled".into(), json!(state.plugins_enabled));
     values.insert("subtitlePrefs".into(), json!(state.subtitle_prefs));
-    values.insert("playbackPrefs".into(), json!(state.playback_prefs));
+    let normalized_audio = crate::normalize_audio_language(&state.playback_prefs.audio_language);
+    let mut playback_json = serde_json::to_value(&state.playback_prefs).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = playback_json.as_object_mut() {
+        obj.insert("audioLanguage".into(), json!(normalized_audio));
+    }
+    values.insert("playbackPrefs".into(), playback_json);
+    values.insert("audioLanguage".into(), json!(normalized_audio));
     values.insert(
         "seekPreviewImagesEnabled".into(),
         json!(state.playback_prefs.seek_preview_images_enabled),
@@ -2174,6 +2180,12 @@ pub fn apply_settings_desktop(obj: &Value, state: &mut DesktopState) {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
     {
         state.playback_prefs = pp;
+    }
+    if let Some(al) = vals.get("audioLanguage").and_then(|v| v.as_str()) {
+        state.playback_prefs.audio_language = crate::normalize_audio_language(al).to_string();
+    } else {
+        state.playback_prefs.audio_language =
+            crate::normalize_audio_language(&state.playback_prefs.audio_language).to_string();
     }
     if let Some(spv) = vals.get("seekPreviewImagesEnabled").and_then(|v| v.as_bool()) {
         state.playback_prefs.seek_preview_images_enabled = spv;
@@ -3679,6 +3691,27 @@ mod sync_tests {
         assert_eq!(st2.app_icon, "AMOLED");
         apply_settings_desktop(&json!({ "values": { "appIcon": "ROSE_GOLD" } }), &mut st2);
         assert_eq!(st2.app_icon, "ROSE_GOLD");
+
+        // AudioLanguage enum round-trip + fallback on unknown value
+        let mut st_audio = DesktopState::default();
+        st_audio.playback_prefs.audio_language = "JAPANESE".to_string();
+        let audio_payload = build_settings_desktop_payload(&st_audio, None);
+        assert_eq!(audio_payload["values"]["audioLanguage"], json!("JAPANESE"));
+        assert_eq!(
+            audio_payload["values"]["playbackPrefs"]["audioLanguage"],
+            json!("JAPANESE")
+        );
+        let mut st_audio_loaded = DesktopState::default();
+        apply_settings_desktop(&audio_payload, &mut st_audio_loaded);
+        assert_eq!(st_audio_loaded.playback_prefs.audio_language, "JAPANESE");
+        apply_settings_desktop(
+            &json!({ "values": { "audioLanguage": "UNKNOWN_LANG" } }),
+            &mut st_audio_loaded,
+        );
+        assert_eq!(st_audio_loaded.playback_prefs.audio_language, "ORIGINAL");
+        // Older saved state without audioLanguage defaults to ORIGINAL
+        let old_prefs: crate::PlaybackPreferences = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(old_prefs.audio_language, "ORIGINAL");
         // Shared `settings` payload must never contain `appIcon`
         let shared = build_settings_payload(&st, &meta, None);
         assert!(shared["values"].get("appIcon").is_none());

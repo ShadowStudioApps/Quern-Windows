@@ -498,6 +498,11 @@ export interface QuernStrings {
   updateErrorDigestMismatch: string;
   updateErrorInvalidHost: string;
   updateErrorInstallerUnavailable: string;
+  smtcToggleLabel: string;
+  smtcToggleDesc: string;
+  prefAudioLangLabel: string;
+  prefAudioLangDesc: string;
+  audioLangOriginal: string;
 }
 
 const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
@@ -951,6 +956,11 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     updateErrorDigestMismatch: "Downloaded file SHA-256 verification failed. The file was deleted.",
     updateErrorInvalidHost: "Download blocked: redirect left GitHub hosts.",
     updateErrorInstallerUnavailable: "The verified installer file is not available.",
+    smtcToggleLabel: "Windows media controls",
+    smtcToggleDesc: "Show now-playing info in Windows and control playback with media keys or headsets.",
+    prefAudioLangLabel: "Preferred Audio Language",
+    prefAudioLangDesc: "Used when a series has no saved audio choice. Original keeps the stream's default track.",
+    audioLangOriginal: "Original Audio",
   },
   ar: {
     brand: "QUERN",
@@ -1402,6 +1412,11 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     updateErrorDigestMismatch: "فشل التحقق من بصمة SHA-256 للملف المنزّل. تم حذف الملف.",
     updateErrorInvalidHost: "تم حظر التنزيل: إعادة التوجيه خارج نطاق GitHub.",
     updateErrorInstallerUnavailable: "ملف التثبيت الذي تم التحقق منه غير متاح.",
+    smtcToggleLabel: "أزرار الوسائط في Windows",
+    smtcToggleDesc: "عرض معلومات التشغيل في Windows والتحكم بالمفاتيح الخاصة بالوسائط أو سماعات Bluetooth.",
+    prefAudioLangLabel: "لغة الصوت المفضّلة",
+    prefAudioLangDesc: "تُستخدم عندما لا يكون للمسلسل اختيار صوت محفوظ. الصوت الأصلي يُبقي المسار الافتراضي.",
+    audioLangOriginal: "الصوت الأصلي",
   },
 };
 

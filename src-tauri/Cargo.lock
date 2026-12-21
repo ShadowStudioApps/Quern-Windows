@@ -2809,6 +2809,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "urlencoding",
+ "windows",
  "windows-sys 0.59.0",
 ]
 

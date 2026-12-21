@@ -91,7 +91,11 @@ import {
   UserProfile,
 } from "../model/state";
 import { CollectionTmdbFolderAdder } from "./CollectionTmdbFolderAdder";
-import { removeSeriesPreferencesForProfile } from "../data/seriesPreferences";
+import {
+  AUDIO_LANGUAGE_OPTIONS,
+  removeSeriesPreferencesForProfile,
+  resolveAudioLanguage,
+} from "../data/seriesPreferences";
 import { DebridIntegrationsPanel } from "./DebridIntegrationsPanel";
 import { EditProfileModal } from "./EditProfileModal";
 import { GemIcon, GemIconName } from "./GemIcon";
@@ -2736,6 +2740,53 @@ export function SettingsView({
                       }))
                     }
                   />
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.smtcToggleLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>{strings.smtcToggleDesc}</div>
+                  </div>
+                  <Toggle
+                    checked={state.playbackPrefs.windowsMediaControls !== false}
+                    onChange={(v) =>
+                      onUpdateState((prev) => ({
+                        ...prev,
+                        playbackPrefs: { ...prev.playbackPrefs, windowsMediaControls: v },
+                      }))
+                    }
+                  />
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 4 }}>
+                    {strings.prefAudioLangLabel}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--q-text-muted)", marginBottom: 8 }}>
+                    {strings.prefAudioLangDesc}
+                  </div>
+                  <div className="q-pill-row">
+                    {AUDIO_LANGUAGE_OPTIONS.map((opt) => {
+                      const active = resolveAudioLanguage(state.playbackPrefs.audioLanguage) === opt.id;
+                      const label = opt.id === "ORIGINAL" ? strings.audioLangOriginal : opt.nativeLabel;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          className={`q-pill ${active ? "active" : ""}`}
+                          onClick={() =>
+                            onUpdateState((prev) => ({
+                              ...prev,
+                              playbackPrefs: { ...prev.playbackPrefs, audioLanguage: opt.id },
+                            }))
+                          }
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </section>
 

@@ -1,4 +1,5 @@
 import type { AppIconOption } from "../data/appIcons";
+import type { AudioLanguage } from "../data/seriesPreferences";
 import { AppThemePreset } from "../data/themes";
 import type { Lang } from "../i18n/strings";
 
@@ -182,6 +183,8 @@ export interface PlaybackPreferences {
   stillWatchingEnabled?: boolean;
   stillWatchingEpisodes?: number;
   seekPreviewImagesEnabled?: boolean;
+  windowsMediaControls?: boolean;
+  audioLanguage?: AudioLanguage;
 }
 
 export type NavigationStyle = "SIDEBAR_LEFT" | "SIDEBAR_COLLAPSED" | "TOP_BAR";
@@ -403,6 +406,8 @@ export const DEFAULT_PLAYBACK_PREFS: PlaybackPreferences = {
   stillWatchingEnabled: true,
   stillWatchingEpisodes: 3,
   seekPreviewImagesEnabled: true,
+  windowsMediaControls: true,
+  audioLanguage: "ORIGINAL",
 };
 
 export const DEFAULT_HOME_PREFS: HomePreferences = {

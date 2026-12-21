@@ -10,6 +10,7 @@ mod pin;
 mod plugins;
 mod seek_preview;
 mod servers;
+mod smtc;
 mod stability;
 mod sync;
 mod tmdb;
@@ -188,6 +189,30 @@ pub struct PlaybackPreferences {
     pub still_watching_episodes: u32,
     #[serde(default = "default_true")]
     pub seek_preview_images_enabled: bool,
+    #[serde(default = "default_true")]
+    pub windows_media_controls: bool,
+    /// Android `AudioLanguage` enum name (`ORIGINAL`, `ARABIC`, `ENGLISH`, ...).
+    #[serde(default = "default_audio_language")]
+    pub audio_language: String,
+}
+
+fn default_audio_language() -> String { "ORIGINAL".to_string() }
+
+/// Normalizes any stored/synced audio language value to an exact Android `AudioLanguage`
+/// enum name; unknown values fall back to `"ORIGINAL"`.
+pub(crate) fn normalize_audio_language(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "ARABIC" | "AR" | "ARA" => "ARABIC",
+        "ENGLISH" | "EN" | "ENG" => "ENGLISH",
+        "FRENCH" | "FR" | "FRE" | "FRA" => "FRENCH",
+        "SPANISH" | "ES" | "SPA" => "SPANISH",
+        "GERMAN" | "DE" | "GER" | "DEU" => "GERMAN",
+        "TURKISH" | "TR" | "TUR" => "TURKISH",
+        "JAPANESE" | "JA" | "JPN" => "JAPANESE",
+        "RUSSIAN" | "RU" | "RUS" => "RUSSIAN",
+        "PORTUGUESE" | "PT" | "POR" => "PORTUGUESE",
+        _ => "ORIGINAL",
+    }
 }
 
 fn default_skip_sec() -> u32 { 10 }
@@ -213,6 +238,8 @@ impl Default for PlaybackPreferences {
             still_watching_enabled: true,
             still_watching_episodes: default_still_watching_episodes(),
             seek_preview_images_enabled: true,
+            windows_media_controls: true,
+            audio_language: default_audio_language(),
         }
     }
 }
@@ -2454,6 +2481,16 @@ fn update_consume_post_update() -> updater::PublicUpdateState {
     updater::consume_post_update(&state_dir(), env!("CARGO_PKG_VERSION"))
 }
 
+#[tauri::command]
+fn smtc_update(app: AppHandle, payload: smtc::SmtcUpdatePayload) {
+    smtc::update_smtc(&app, payload);
+}
+
+#[tauri::command]
+fn smtc_clear() {
+    smtc::clear_smtc();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = on_app_launch(&state_dir());
@@ -2494,6 +2531,7 @@ pub fn run() {
                 }
             }
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                smtc::clear_smtc();
                 stop_mpv();
             }
             _ => {}
@@ -2610,7 +2648,9 @@ pub fn run() {
             update_download_start,
             update_download_cancel,
             update_install_and_exit,
-            update_consume_post_update
+            update_consume_post_update,
+            smtc_update,
+            smtc_clear
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");

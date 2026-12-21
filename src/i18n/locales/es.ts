@@ -437,4 +437,9 @@ export const ES_STRINGS: Partial<QuernStrings> = {
   updateErrorDigestMismatch: "Falló la verificación SHA-256. Se eliminó el archivo.",
   updateErrorInvalidHost: "Descarga bloqueada: la redirección salió de GitHub.",
   updateErrorInstallerUnavailable: "El instalador verificado no está disponible.",
+  smtcToggleLabel: "Controles multimedia de Windows",
+  smtcToggleDesc: "Mostrar lo que se reproduce en Windows y controlar la reproducción con teclas multimedia o auriculares.",
+  prefAudioLangLabel: "Idioma de audio preferido",
+  prefAudioLangDesc: "Se usa cuando una serie no tiene un audio guardado. Audio original mantiene la pista predeterminada.",
+  audioLangOriginal: "Audio original",
 };

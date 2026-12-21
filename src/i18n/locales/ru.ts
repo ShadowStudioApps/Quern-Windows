@@ -437,4 +437,9 @@ export const RU_STRINGS: Partial<QuernStrings> = {
   updateErrorDigestMismatch: "Проверка SHA-256 не пройдена. Файл удалён.",
   updateErrorInvalidHost: "Загрузка заблокирована: перенаправление за пределы GitHub.",
   updateErrorInstallerUnavailable: "Проверенный файл установщика недоступен.",
+  smtcToggleLabel: "Элементы управления медиа Windows",
+  smtcToggleDesc: "Показывать воспроизведение в Windows и управлять с помощью медиаклавиш или гарнитуры.",
+  prefAudioLangLabel: "Предпочитаемый язык аудио",
+  prefAudioLangDesc: "Используется, если для сериала не выбрана аудиодорожка. Оригинал оставляет дорожку по умолчанию.",
+  audioLangOriginal: "Оригинальный звук",
 };

@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  AUDIO_LANGUAGE_OPTIONS,
+  audioLanguageIsoCode,
+  DEFAULT_AUDIO_LANGUAGE,
+  expandIsoLanguageCodes,
+  matchTrackByLanguageCode,
+  resolveAudioLanguage,
+  resolvePreferredAudioTrack,
+} from "../src/data/seriesPreferences.ts";
+import {
   DEFAULT_UPDATE_STATE,
   formatUpdateBytes,
   getUpdateEntriesForDialog,
@@ -1572,3 +1581,91 @@ console.log("sidebar & appIcons Fix I1-I4 tests passed (1/1)");
   assert.equal(fallbackEntries[0].releaseNotes, "- Fallback note");
 }
 console.log("updatePolicy Step 16 tests passed (1/1)");
+
+// --- Preferred Audio Language (Android parity) tests ---
+{
+  assert.equal(AUDIO_LANGUAGE_OPTIONS.length, 10);
+  assert.equal(DEFAULT_AUDIO_LANGUAGE, "ORIGINAL");
+  assert.equal(
+    AUDIO_LANGUAGE_OPTIONS.map((o) => o.id).join(","),
+    "ORIGINAL,ARABIC,ENGLISH,FRENCH,SPANISH,GERMAN,TURKISH,JAPANESE,RUSSIAN,PORTUGUESE"
+  );
+  assert.equal(resolveAudioLanguage("arabic"), "ARABIC");
+  assert.equal(resolveAudioLanguage("jpn"), "JAPANESE");
+  assert.equal(resolveAudioLanguage("deu"), "GERMAN");
+  assert.equal(resolveAudioLanguage("pt-BR"), "PORTUGUESE");
+  assert.equal(resolveAudioLanguage("UNKNOWN"), "ORIGINAL");
+  assert.equal(resolveAudioLanguage(undefined), "ORIGINAL");
+  assert.equal(audioLanguageIsoCode("ORIGINAL"), "");
+  assert.equal(audioLanguageIsoCode("JAPANESE"), "ja");
+
+  // ISO 639-1 and 639-2 alias expansion
+  assert.ok(expandIsoLanguageCodes("ar").includes("ara"));
+  assert.ok(expandIsoLanguageCodes("en").includes("eng"));
+  assert.ok(expandIsoLanguageCodes("fr").includes("fre") && expandIsoLanguageCodes("fr").includes("fra"));
+  assert.ok(expandIsoLanguageCodes("de").includes("ger") && expandIsoLanguageCodes("de").includes("deu"));
+  assert.ok(expandIsoLanguageCodes("ja").includes("jpn"));
+  assert.ok(expandIsoLanguageCodes("pt").includes("por"));
+
+  const tracks = [
+    { id: 1, lang: "eng", label: "Standard Stereo · AAC" },
+    { id: 2, lang: "fra", label: "Français 5.1 · AC3" },
+    { id: 3, lang: "ara", label: "Arabic Dub · AAC" },
+    { id: 4, lang: "deu", label: "Deutsch · EAC3" },
+    { id: 5, lang: "jpn", label: "日本語 · FLAC" },
+    { id: 6, lang: "pt-BR", label: "Português (Brasil) · AAC" },
+  ];
+
+  // ISO 639-1 / 639-2 matching & region tags
+  assert.equal(matchTrackByLanguageCode(tracks, "ARABIC")?.id, 3);
+  assert.equal(matchTrackByLanguageCode(tracks, "ar")?.id, 3);
+  assert.equal(matchTrackByLanguageCode(tracks, "fr")?.id, 2);
+  assert.equal(matchTrackByLanguageCode(tracks, "fre")?.id, 2);
+  assert.equal(matchTrackByLanguageCode(tracks, "de")?.id, 4);
+  assert.equal(matchTrackByLanguageCode(tracks, "ger")?.id, 4);
+  assert.equal(matchTrackByLanguageCode(tracks, "ja")?.id, 5);
+  assert.equal(matchTrackByLanguageCode(tracks, "pt")?.id, 6);
+
+  // Guard against loose 2-letter substring false matches ("ar" must not match "Standard", "en" must not match "French")
+  const tricky = [
+    { id: 10, lang: "", label: "Standard Track" },
+    { id: 11, lang: "", label: "French Audio" },
+  ];
+  assert.equal(matchTrackByLanguageCode(tricky, "ARABIC"), null);
+  assert.equal(matchTrackByLanguageCode(tricky, "ENGLISH"), null);
+  assert.equal(matchTrackByLanguageCode(tricky, "FRENCH")?.id, 11);
+
+  // Priority: per-series choice > global setting > ORIGINAL/default (null)
+  assert.equal(
+    resolvePreferredAudioTrack(
+      tracks,
+      { audioLanguage: "fr", audioLabel: null, updatedAt: 1 },
+      "ARABIC"
+    )?.id,
+    2
+  );
+  assert.equal(
+    resolvePreferredAudioTrack(
+      tracks,
+      { audioLanguage: null, audioLabel: "Deutsch · EAC3", updatedAt: 1 },
+      "ARABIC"
+    )?.id,
+    4
+  );
+  // No series pref -> global applies
+  assert.equal(resolvePreferredAudioTrack(tracks, null, "ARABIC")?.id, 3);
+  // No series pref + ORIGINAL -> null (keep default)
+  assert.equal(resolvePreferredAudioTrack(tracks, null, "ORIGINAL"), null);
+  // Global language missing from stream -> null (keep default)
+  assert.equal(resolvePreferredAudioTrack(tracks, null, "RUSSIAN"), null);
+  // Series pref doesn't match stream -> falls back to global setting
+  assert.equal(
+    resolvePreferredAudioTrack(
+      tracks,
+      { audioLanguage: "rus", audioLabel: null, updatedAt: 1 },
+      "JAPANESE"
+    )?.id,
+    5
+  );
+}
+console.log("audioLanguage parity tests passed (1/1)");

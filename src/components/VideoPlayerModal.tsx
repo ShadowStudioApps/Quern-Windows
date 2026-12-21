@@ -32,6 +32,7 @@ import {
   getMediaDetail,
   getMediaSubtitles,
   SeekPreviewFrameResult,
+  listenSmtcCommand,
   loadSubtitleCues,
   mpvGetState,
   mpvIsAvailable,
@@ -48,10 +49,13 @@ import {
   openInExternalPlayer,
   parseLocalSubtitle,
   recordLocalMetric,
+  smtcClear,
+  smtcUpdate,
   traktScrobble,
 } from "../data/storage";
 import {
   matchPreferredTrack,
+  resolvePreferredAudioTrack,
   SeriesPreference,
 } from "../data/seriesPreferences";
 import {
@@ -491,6 +495,7 @@ export function VideoPlayerModal({
     setAudioTracks([]);
     setEmbeddedSubs([]);
     eofHandledRef.current = false;
+    seriesAudioAppliedRef.current = false;
 
     const resumeSec = latestPosRef.current.cur > 3 ? latestPosRef.current.cur : resumePositionMs / 1000;
     playStartMsRef.current = Date.now();
@@ -576,14 +581,14 @@ export function VideoPlayerModal({
             );
             const sel = snap.audioTracks.find((t) => t.selected);
             if (sel) setActiveAudioId(sel.id);
-            if (!seriesAudioAppliedRef.current && seriesPreference && (seriesPreference.audioLanguage || seriesPreference.audioLabel)) {
-              const matched = matchPreferredTrack(
+            if (!seriesAudioAppliedRef.current) {
+              seriesAudioAppliedRef.current = true;
+              const matched = resolvePreferredAudioTrack(
                 snap.audioTracks.map((t) => ({ id: t.id, lang: t.lang, label: t.title })),
-                seriesPreference.audioLanguage,
-                seriesPreference.audioLabel
+                seriesPreference,
+                playbackPrefs.audioLanguage
               );
-              if (matched) {
-                seriesAudioAppliedRef.current = true;
+              if (matched && sel?.id !== matched.id) {
                 void mpvSetAudioTrack(matched.id).catch(() => {});
                 setActiveAudioId(matched.id);
               }
@@ -670,6 +675,7 @@ export function VideoPlayerModal({
     setAudioTracks([]);
     hlsRef.current?.destroy();
     hlsRef.current = null;
+    seriesAudioAppliedRef.current = false;
 
     const resumeSec = latestPosRef.current.cur > 3 ? latestPosRef.current.cur : resumePositionMs / 1000;
     const isHls = url.toLowerCase().includes(".m3u8");
@@ -683,13 +689,26 @@ export function VideoPlayerModal({
         video.playbackRate = speed;
         if (resumeSec > 3) video.currentTime = resumeSec;
         if (hls.audioTracks.length > 0) {
-          setAudioTracks(
-            hls.audioTracks.map((a, i) => ({
-              id: i,
-              name: a.name || a.lang || `Track ${i + 1}`,
-            }))
-          );
-          setActiveAudioId(hls.audioTrack);
+          const candidates = hls.audioTracks.map((a, i) => ({
+            id: i,
+            lang: a.lang || "",
+            label: a.name || a.lang || `Track ${i + 1}`,
+          }));
+          setAudioTracks(candidates.map((c) => ({ id: c.id, name: c.label })));
+          let nextAudioId = hls.audioTrack;
+          if (!seriesAudioAppliedRef.current) {
+            seriesAudioAppliedRef.current = true;
+            const matched = resolvePreferredAudioTrack(
+              candidates,
+              seriesPreference,
+              playbackPrefs.audioLanguage
+            );
+            if (matched && matched.id !== hls.audioTrack) {
+              hls.audioTrack = matched.id;
+              nextAudioId = matched.id;
+            }
+          }
+          setActiveAudioId(nextAudioId);
         }
         void video.play().catch(() => {});
       });
@@ -831,6 +850,7 @@ export function VideoPlayerModal({
           await win.setFullscreen(wasFullscreenOnOpenRef.current).catch(() => {});
         }
         await mpvStop();
+        await smtcClear();
         onClose();
       })();
     } else {
@@ -841,6 +861,105 @@ export function VideoPlayerModal({
       onClose();
     }
   }, [onClose, onSaveProgress]);
+
+  // Feature 1: Windows media controls (SMTC) — active only while player is open and setting is ON
+  const smtcEnabled = playbackPrefs.windowsMediaControls !== false;
+
+  useEffect(() => {
+    if (!smtcEnabled) {
+      void smtcClear();
+      return;
+    }
+    const { cur, dur } = latestPosRef.current;
+    void smtcUpdate({
+      active: true,
+      title,
+      episodeLabel: episodeLabel ?? null,
+      mediaType,
+      hasNext: Boolean(hasNextEpisode && onNextEpisode),
+      paused: !playing,
+      positionSec: cur,
+      durationSec: dur,
+    });
+  }, [smtcEnabled, title, episodeLabel, mediaType, hasNextEpisode, onNextEpisode, playing]);
+
+  useEffect(() => {
+    if (!smtcEnabled) return;
+    const timer = window.setInterval(() => {
+      const { cur, dur } = latestPosRef.current;
+      void smtcUpdate({
+        active: true,
+        title,
+        episodeLabel: episodeLabel ?? null,
+        mediaType,
+        hasNext: Boolean(hasNextEpisode && onNextEpisode),
+        paused: !playing,
+        positionSec: cur,
+        durationSec: dur,
+      });
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [smtcEnabled, title, episodeLabel, mediaType, hasNextEpisode, onNextEpisode, playing]);
+
+  useEffect(() => {
+    if (!smtcEnabled) return;
+    let unlisten: (() => void) | null = null;
+    void listenSmtcCommand((action) => {
+      if (action === "play") {
+        onUserInput?.();
+        if (engineMode === "mpv") {
+          setUserPaused(false);
+          setPlaying(true);
+          void mpvSetPause(false).catch(() => {});
+        } else if (videoRef.current?.paused) {
+          setUserPaused(false);
+          void videoRef.current.play();
+        }
+        bumpHud();
+      } else if (action === "pause") {
+        onUserInput?.();
+        if (engineMode === "mpv") {
+          setUserPaused(true);
+          setPlaying(false);
+          void mpvSetPause(true).catch(() => {});
+        } else if (videoRef.current && !videoRef.current.paused) {
+          setUserPaused(true);
+          videoRef.current.pause();
+        }
+        bumpHud();
+      } else if (action === "stop") {
+        handleClose();
+      } else if (action === "next") {
+        if (hasNextEpisode && onNextEpisode) {
+          onNextEpisode(false);
+        }
+      } else if (action === "previous") {
+        const step = Math.max(5, playbackPrefs.skipStepSec || 10);
+        seekBy(-step);
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [
+    smtcEnabled,
+    engineMode,
+    hasNextEpisode,
+    onNextEpisode,
+    onUserInput,
+    bumpHud,
+    handleClose,
+    seekBy,
+    playbackPrefs.skipStepSec,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      void smtcClear();
+    };
+  }, []);
 
   useEffect(() => {
     let initialCaptured = false;
@@ -2247,6 +2366,7 @@ export function VideoPlayerModal({
                 <button
                   key={tr.id}
                   onClick={() => {
+                    seriesAudioAppliedRef.current = true;
                     if (engineMode === "mpv") {
                       void mpvSetAudioTrack(tr.id).catch(() => {});
                     } else if (hlsRef.current) {
