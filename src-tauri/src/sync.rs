@@ -1756,7 +1756,7 @@ pub async fn resolve_remote_section_io(
                             continue;
                         }
                     }
-                    if let Ok(repo) = fetch_and_validate_repo_manifest(client, murl, r_ts).await {
+                    if let Ok(repo) = fetch_and_validate_repo_manifest(murl, r_ts).await {
                         fetched_repos.insert(repo_id.to_string(), repo);
                     }
                 }

@@ -1,11 +1,13 @@
 use reqwest::redirect::Policy;
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
+use tokio::time::Instant;
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_SCRIPT_BYTES: usize = 512 * 1024;
@@ -82,37 +84,32 @@ fn is_valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
-pub fn extract_host_and_port_from_https_url(raw: &str) -> Result<(String, u16), String> {
+/// Parses `raw` with `reqwest::Url`, enforcing `https://`, no userinfo,
+/// a valid public hostname (normalizing numeric/hex/octal host forms like
+/// `127.1` or `0x7f.1` and rejecting them as IP literals), and a non-zero port.
+pub fn parse_public_https_url(raw: &str) -> Result<(Url, String, u16), String> {
     let trimmed = raw.trim();
-    if !trimmed.starts_with("https://") {
+    let parsed = Url::parse(trimmed).map_err(|_| "Invalid plugin URL".to_string())?;
+    if parsed.scheme() != "https" {
         return Err("Only https:// URLs are allowed for plugins".to_string());
     }
-    let after_scheme = &trimmed["https://".len()..];
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') {
-        return Err("Invalid plugin URL authority".to_string());
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Userinfo is not allowed in plugin URLs".to_string());
     }
-    if authority.starts_with('[') {
-        return Err("IPv6 literals are not allowed for plugins".to_string());
-    }
-    let mut parts = authority.split(':');
-    let host = parts.next().unwrap_or_default().to_ascii_lowercase();
-    let port = match parts.next() {
-        Some(p) => p
-            .parse::<u16>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| "Invalid port in plugin URL".to_string())?,
-        None => 443,
-    };
-    if parts.next().is_some() {
-        return Err("Invalid plugin URL authority".to_string());
+    let host_raw = parsed
+        .host_str()
+        .ok_or_else(|| "Missing host in plugin URL".to_string())?;
+    let host = host_raw.to_ascii_lowercase();
+    let port = parsed.port().unwrap_or(443);
+    if port == 0 {
+        return Err("Invalid port in plugin URL".to_string());
     }
     validate_public_hostname(&host)?;
-    Ok((host, port))
+    Ok((parsed, host, port))
+}
+
+pub fn extract_host_and_port_from_https_url(raw: &str) -> Result<(String, u16), String> {
+    parse_public_https_url(raw).map(|(_, host, port)| (host, port))
 }
 
 pub fn extract_host_from_https_url(raw: &str) -> Result<String, String> {
@@ -181,11 +178,9 @@ pub fn is_public_unicast_ip(ip: IpAddr) -> bool {
     }
 }
 
-async fn resolve_and_validate_host(host: &str, port: u16) -> Result<SocketAddr, String> {
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| format!("DNS resolution failed for '{host}': {e}"))?
-        .collect();
+/// Validates that a DNS resolution returned at least one address and that
+/// **every** returned address is a public unicast IP (rejects mixed answers).
+pub fn validate_resolved_addrs(host: &str, addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
     if addrs.is_empty() {
         return Err(format!("DNS returned no addresses for '{host}'"));
     }
@@ -194,7 +189,251 @@ async fn resolve_and_validate_host(host: &str, port: u16) -> Result<SocketAddr, 
             return Err(format!("Blocked non-public IP resolved for '{host}'"));
         }
     }
-    Ok(addrs[0])
+    Ok(addrs)
+}
+
+async fn resolve_and_validate_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("DNS resolution failed for '{host}': {e}"))?
+        .collect();
+    validate_resolved_addrs(host, addrs)
+}
+
+struct PublicFetchResult {
+    status: u16,
+    ok: bool,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+enum HopOutcome {
+    Redirect(String),
+    Response(PublicFetchResult),
+}
+
+struct BodyAccumulator {
+    max_bytes: usize,
+    label: String,
+    buf: Vec<u8>,
+}
+
+impl BodyAccumulator {
+    fn new(content_length: Option<u64>, max_bytes: usize, label: &str) -> Result<Self, String> {
+        if let Some(len) = content_length {
+            if len > max_bytes as u64 {
+                return Err(format!("{label} exceeds {max_bytes} byte limit"));
+            }
+        }
+        Ok(Self {
+            max_bytes,
+            label: label.to_string(),
+            buf: Vec::new(),
+        })
+    }
+
+    fn push_chunk(&mut self, chunk: &[u8]) -> Result<(), String> {
+        if self.buf.len().saturating_add(chunk.len()) > self.max_bytes {
+            return Err(format!("{} exceeds {} byte limit", self.label, self.max_bytes));
+        }
+        self.buf.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    fn finish(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+async fn read_body_with_limit(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+    deadline: Instant,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let mut acc = BodyAccumulator::new(resp.content_length(), max_bytes, label)?;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("{label} timed out"));
+        }
+        let chunk_opt = tokio::time::timeout(remaining, resp.chunk())
+            .await
+            .map_err(|_| format!("{label} timed out"))?
+            .map_err(|e| format!("Failed reading {label}: {e}"))?;
+        let Some(chunk) = chunk_opt else {
+            break;
+        };
+        acc.push_chunk(&chunk)?;
+    }
+    Ok(acc.finish())
+}
+
+async fn fetch_public_https_loop<R, RFut, S, SFut>(
+    initial_url: &str,
+    allowed_hosts: Option<&[String]>,
+    total_timeout: Duration,
+    label: &str,
+    mut resolve_fn: R,
+    mut send_fn: S,
+) -> Result<PublicFetchResult, String>
+where
+    R: FnMut(String, u16) -> RFut,
+    RFut: Future<Output = Result<Vec<SocketAddr>, String>>,
+    S: FnMut(Url, String, u16, Vec<SocketAddr>, usize, Duration) -> SFut,
+    SFut: Future<Output = Result<HopOutcome, String>>,
+{
+    let deadline = Instant::now() + total_timeout;
+    let mut current_url_str = initial_url.trim().to_string();
+    let mut hops = 0usize;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("{label} timed out"));
+        }
+
+        let (parsed_url, host, port) = parse_public_https_url(&current_url_str)?;
+        if let Some(allowed) = allowed_hosts {
+            if !allowed.iter().any(|a| a == &host) {
+                return Err(format!("Host '{host}' is not in plugin declared hosts"));
+            }
+        }
+
+        let checked_addrs = tokio::time::timeout(remaining, resolve_fn(host.clone(), port))
+            .await
+            .map_err(|_| format!("{label} timed out"))??;
+        let checked_addrs = validate_resolved_addrs(&host, checked_addrs)?;
+
+        let remaining_after_dns = deadline.saturating_duration_since(Instant::now());
+        if remaining_after_dns.is_zero() {
+            return Err(format!("{label} timed out"));
+        }
+
+        match send_fn(
+            parsed_url.clone(),
+            host,
+            port,
+            checked_addrs,
+            hops,
+            remaining_after_dns,
+        )
+        .await?
+        {
+            HopOutcome::Redirect(location) => {
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err(format!("Too many redirects in {label}"));
+                }
+                let next_url = parsed_url
+                    .join(location.trim())
+                    .map_err(|_| format!("Invalid redirect URL in {label}"))?;
+                current_url_str = next_url.to_string();
+                continue;
+            }
+            HopOutcome::Response(res) => return Ok(res),
+        }
+    }
+}
+
+/// Shared public-network HTTPS fetcher used by plugin manifest downloads,
+/// plugin script downloads, and `execute_plugin_fetch`.
+/// Enforces on every hop: HTTPS only, no userinfo, public hostname validation,
+/// optional `allowed_hosts` check (for `execute_plugin_fetch` only), DNS resolution
+/// requiring ALL addresses public, pinning ALL validated addresses via
+/// `resolve_to_addrs`, `redirect(Policy::none())`, `.no_proxy()`, hop limit,
+/// total deadline across hops, and streaming body-size cap.
+async fn fetch_public_https(
+    url: &str,
+    method: &str,
+    headers: &HashMap<String, String>,
+    body: Option<&str>,
+    allowed_hosts: Option<&[String]>,
+    total_timeout: Duration,
+    max_bytes: usize,
+    label: &str,
+) -> Result<PublicFetchResult, String> {
+    let deadline = Instant::now() + total_timeout;
+    let is_post = method.eq_ignore_ascii_case("POST");
+
+    fetch_public_https_loop(
+        url,
+        allowed_hosts,
+        total_timeout,
+        label,
+        |host, port| async move { resolve_and_validate_host(&host, port).await },
+        |parsed_url, host, _port, checked_addrs, hop, remaining| async move {
+            let client = Client::builder()
+                .redirect(Policy::none())
+                .no_proxy()
+                .resolve_to_addrs(&host, &checked_addrs)
+                .timeout(remaining)
+                .user_agent(format!("QuernWindows/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())?;
+
+            let mut req = if is_post && hop == 0 {
+                client.post(parsed_url.as_str())
+            } else {
+                client.get(parsed_url.as_str())
+            };
+
+            for (k, v) in headers {
+                let lower = k.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "user-agent"
+                        | "referer"
+                        | "origin"
+                        | "accept"
+                        | "accept-language"
+                        | "range"
+                        | "content-type"
+                ) {
+                    let safe_v: String =
+                        v.chars().filter(|c| *c != '\r' && *c != '\n').take(512).collect();
+                    req = req.header(k, safe_v);
+                }
+            }
+
+            if is_post && hop == 0 {
+                if let Some(b) = body {
+                    req = req.body(b.to_string());
+                }
+            }
+
+            let mut resp = tokio::time::timeout(remaining, req.send())
+                .await
+                .map_err(|_| format!("{label} timed out"))?
+                .map_err(|e| format!("{label} error: {e}"))?;
+
+            let status = resp.status();
+            if status.is_redirection() {
+                let loc = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| "Redirect missing Location header".to_string())?;
+                return Ok(HopOutcome::Redirect(loc.to_string()));
+            }
+
+            let mut resp_headers = HashMap::new();
+            for (k, v) in resp.headers() {
+                if let Ok(s) = v.to_str() {
+                    resp_headers.insert(k.as_str().to_ascii_lowercase(), s.to_string());
+                }
+            }
+
+            let body_bytes = read_body_with_limit(&mut resp, max_bytes, deadline, label).await?;
+            Ok(HopOutcome::Response(PublicFetchResult {
+                status: status.as_u16(),
+                ok: status.is_success(),
+                headers: resp_headers,
+                body: body_bytes,
+            }))
+        },
+    )
+    .await
 }
 
 pub fn validate_public_hostname(host: &str) -> Result<(), String> {
@@ -229,29 +468,26 @@ pub fn validate_public_hostname(host: &str) -> Result<(), String> {
 }
 
 pub async fn fetch_and_validate_repo_manifest(
-    client: &Client,
     raw_url: &str,
     now_ms: u64,
 ) -> Result<PluginRepository, String> {
     let manifest_url = raw_url.trim().to_string();
-    extract_host_from_https_url(&manifest_url)?;
-
-    let resp = client
-        .get(&manifest_url)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach plugin repository: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Repository returned HTTP {}", resp.status()));
+    let empty_headers = HashMap::new();
+    let res = fetch_public_https(
+        &manifest_url,
+        "GET",
+        &empty_headers,
+        None,
+        None,
+        Duration::from_secs(10),
+        MAX_MANIFEST_BYTES,
+        "Plugin repository manifest",
+    )
+    .await?;
+    if !res.ok {
+        return Err(format!("Repository returned HTTP {}", res.status));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading manifest body: {e}"))?;
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err("Plugin repository manifest exceeds 256 KB limit".to_string());
-    }
+    let bytes = res.body;
 
     let root: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("Invalid repository JSON: {e}"))?;
@@ -371,27 +607,25 @@ pub async fn fetch_and_validate_repo_manifest(
 }
 
 pub async fn fetch_plugin_script(
-    client: &Client,
     script_url: &str,
     expected_sha256: Option<&str>,
 ) -> Result<String, String> {
-    extract_host_from_https_url(script_url)?;
-    let resp = client
-        .get(script_url)
-        .timeout(Duration::from_secs(6))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch plugin script: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Plugin script returned HTTP {}", resp.status()));
+    let empty_headers = HashMap::new();
+    let res = fetch_public_https(
+        script_url,
+        "GET",
+        &empty_headers,
+        None,
+        None,
+        Duration::from_secs(6),
+        MAX_SCRIPT_BYTES,
+        "Plugin script",
+    )
+    .await?;
+    if !res.ok {
+        return Err(format!("Plugin script returned HTTP {}", res.status));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading plugin script: {e}"))?;
-    if bytes.len() > MAX_SCRIPT_BYTES {
-        return Err("Plugin script exceeds 512 KB limit".to_string());
-    }
+    let bytes = res.body;
     if let Some(expected) = expected_sha256 {
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
@@ -400,7 +634,7 @@ pub async fn fetch_plugin_script(
             return Err("Plugin script SHA-256 verification failed".to_string());
         }
     }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "Plugin script is not valid UTF-8".to_string())
+    String::from_utf8(bytes).map_err(|_| "Plugin script is not valid UTF-8".to_string())
 }
 
 pub async fn execute_plugin_fetch(
@@ -425,92 +659,25 @@ pub async fn execute_plugin_fetch(
         .map(|h| h.trim().to_ascii_lowercase())
         .collect();
 
-    let mut current_url = url.trim().to_string();
-    let mut hops = 0usize;
+    let res = fetch_public_https(
+        &url,
+        &clean_method,
+        &headers,
+        body.as_deref(),
+        Some(&allowed_set),
+        Duration::from_secs(5),
+        MAX_FETCH_RESPONSE_BYTES,
+        "quernFetch",
+    )
+    .await?;
 
-    loop {
-        let (host, port) = extract_host_and_port_from_https_url(&current_url)?;
-        if !allowed_set.iter().any(|a| a == &host) {
-            return Err(format!("Host '{host}' is not in plugin declared hosts"));
-        }
-
-        // Resolve DNS once, validate every IP is public unicast, and pin the checked SocketAddr
-        // so reqwest never performs a second DNS lookup (prevents DNS rebinding / SSRF).
-        let checked_addr = resolve_and_validate_host(&host, port).await?;
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .resolve(&host, checked_addr)
-            .timeout(Duration::from_secs(5))
-            .user_agent(format!("QuernWindows/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| e.to_string())?;
-
-        let mut req = if clean_method == "POST" && hops == 0 {
-            client.post(&current_url)
-        } else {
-            client.get(&current_url)
-        };
-
-        for (k, v) in &headers {
-            let lower = k.to_ascii_lowercase();
-            if matches!(
-                lower.as_str(),
-                "user-agent" | "referer" | "origin" | "accept" | "accept-language" | "range" | "content-type"
-            ) {
-                let safe_v: String = v.chars().filter(|c| *c != '\r' && *c != '\n').take(512).collect();
-                req = req.header(k, safe_v);
-            }
-        }
-
-        if clean_method == "POST" && hops == 0 {
-            if let Some(ref b) = body {
-                req = req.body(b.clone());
-            }
-        }
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("quernFetch error: {e}"))?;
-
-        let status = resp.status();
-        if status.is_redirection() {
-            hops += 1;
-            if hops > MAX_REDIRECTS {
-                return Err("Too many redirects in quernFetch".to_string());
-            }
-            let loc = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or("Redirect missing Location header")?;
-            current_url = loc.to_string();
-            continue;
-        }
-
-        let mut resp_headers = HashMap::new();
-        for (k, v) in resp.headers() {
-            if let Ok(s) = v.to_str() {
-                resp_headers.insert(k.as_str().to_ascii_lowercase(), s.to_string());
-            }
-        }
-
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("quernFetch read error: {e}"))?;
-        if bytes.len() > MAX_FETCH_RESPONSE_BYTES {
-            return Err("quernFetch response exceeds 2 MB cap".to_string());
-        }
-        let text = String::from_utf8_lossy(&bytes).to_string();
-
-        return Ok(PluginFetchResponse {
-            status: status.as_u16(),
-            ok: status.is_success(),
-            body: text,
-            headers: resp_headers,
-        });
-    }
+    let text = String::from_utf8_lossy(&res.body).to_string();
+    Ok(PluginFetchResponse {
+        status: res.status,
+        ok: res.ok,
+        body: text,
+        headers: res.headers,
+    })
 }
 
 #[cfg(test)]
@@ -562,5 +729,264 @@ mod ip_classifier_tests {
         assert!(is_pub("100.128.0.1"));
         assert!(is_pub("2606:4700:4700::1111"));
         assert!(is_pub("::ffff:1.1.1.1"));
+    }
+
+    #[test]
+    fn rejects_numeric_hex_octal_ipv6_and_userinfo_urls() {
+        let bad_urls = [
+            "http://example.com/manifest.json",
+            "https://127.1/manifest.json",
+            "https://0x7f.1/manifest.json",
+            "https://0x7f000001/manifest.json",
+            "https://2130706433/manifest.json",
+            "https://0177.0.0.1/manifest.json",
+            "https://192.168.1.10/manifest.json",
+            "https://[::1]/manifest.json",
+            "https://user:pass@example.com/manifest.json",
+            "https://example.com:0/manifest.json",
+            "https://localhost/manifest.json",
+            "https://router.local/manifest.json",
+            "https://app.internal/manifest.json",
+            "https://*.example.com/manifest.json",
+        ];
+        for u in bad_urls {
+            assert!(
+                parse_public_https_url(u).is_err(),
+                "expected URL to be rejected: {u}"
+            );
+        }
+        let (_, host, port) =
+            parse_public_https_url("https://Example.COM:8443/path/manifest.json").unwrap();
+        assert_eq!(host, "example.com");
+        assert_eq!(port, 8443);
+    }
+
+    #[test]
+    fn validate_resolved_addrs_rejects_mixed_and_empty_and_keeps_all_public() {
+        let pub1: SocketAddr = "1.1.1.1:443".parse().unwrap();
+        let pub2: SocketAddr = "8.8.8.8:443".parse().unwrap();
+        let priv1: SocketAddr = "10.0.0.5:443".parse().unwrap();
+
+        assert!(validate_resolved_addrs("example.com", vec![]).is_err());
+        assert!(validate_resolved_addrs("example.com", vec![pub1, priv1]).is_err());
+        assert!(validate_resolved_addrs("example.com", vec![priv1, pub2]).is_err());
+
+        let pinned = validate_resolved_addrs("example.com", vec![pub1, pub2]).unwrap();
+        assert_eq!(pinned, vec![pub1, pub2]);
+    }
+
+    #[tokio::test]
+    async fn redirect_to_private_ip_literal_or_dns_is_rejected() {
+        let pub_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+
+        // Case 1: Redirect to literal private IP URL
+        let res_lit = fetch_public_https_loop(
+            "https://public.example/manifest.json",
+            None,
+            Duration::from_secs(5),
+            "test",
+            |_h, _p| async move { Ok(vec![pub_addr]) },
+            |_url, _h, _p, _addrs, hop, _rem| async move {
+                if hop == 0 {
+                    Ok(HopOutcome::Redirect("https://127.0.0.1/internal".to_string()))
+                } else {
+                    unreachable!("must not request private IP hop")
+                }
+            },
+        )
+        .await;
+        assert!(res_lit.is_err());
+
+        // Case 2: Redirect to hostname that resolves to private IP
+        let res_dns = fetch_public_https_loop(
+            "https://public.example/manifest.json",
+            None,
+            Duration::from_secs(5),
+            "test",
+            |h, _p| async move {
+                if h == "evil.example" {
+                    Ok(vec!["192.168.1.5:443".parse().unwrap()])
+                } else {
+                    Ok(vec![pub_addr])
+                }
+            },
+            |_url, _h, _p, _addrs, hop, _rem| async move {
+                if hop == 0 {
+                    Ok(HopOutcome::Redirect("https://evil.example/secret".to_string()))
+                } else {
+                    unreachable!("must not request private DNS hop")
+                }
+            },
+        )
+        .await;
+        assert!(res_dns.is_err());
+    }
+
+    #[tokio::test]
+    async fn redirect_to_http_is_rejected() {
+        let pub_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let res = fetch_public_https_loop(
+            "https://public.example/manifest.json",
+            None,
+            Duration::from_secs(5),
+            "test",
+            |_h, _p| async move { Ok(vec![pub_addr]) },
+            |_url, _h, _p, _addrs, hop, _rem| async move {
+                if hop == 0 {
+                    Ok(HopOutcome::Redirect("http://public.example/downgraded".to_string()))
+                } else {
+                    unreachable!("must not follow http downgrade")
+                }
+            },
+        )
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn relative_redirect_resolves_against_current_url_and_pins_all_addrs() {
+        let addrs: Vec<SocketAddr> = vec![
+            "1.1.1.1:443".parse().unwrap(),
+            "8.8.8.8:443".parse().unwrap(),
+        ];
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, usize)>::new()));
+        let seen_c = std::sync::Arc::clone(&seen);
+        let addrs_c = addrs.clone();
+
+        let res = fetch_public_https_loop(
+            "https://cdn.example/repos/start.json",
+            None,
+            Duration::from_secs(5),
+            "test",
+            move |_h, _p| {
+                let a = addrs_c.clone();
+                async move { Ok(a) }
+            },
+            move |url, _h, _p, pinned, hop, _rem| {
+                let s = std::sync::Arc::clone(&seen_c);
+                async move {
+                    s.lock().unwrap().push((url.to_string(), pinned.len()));
+                    if hop == 0 {
+                        Ok(HopOutcome::Redirect("../v2/manifest.json".to_string()))
+                    } else {
+                        Ok(HopOutcome::Response(PublicFetchResult {
+                            status: 200,
+                            ok: true,
+                            headers: HashMap::new(),
+                            body: b"ok".to_vec(),
+                        }))
+                    }
+                }
+            },
+        )
+        .await
+        .expect("relative redirect should succeed");
+
+        assert_eq!(res.body, b"ok");
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                ("https://cdn.example/repos/start.json".to_string(), 2),
+                ("https://cdn.example/v2/manifest.json".to_string(), 2),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn too_many_redirects_is_rejected() {
+        let pub_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let res = fetch_public_https_loop(
+            "https://public.example/loop0",
+            None,
+            Duration::from_secs(5),
+            "test",
+            |_h, _p| async move { Ok(vec![pub_addr]) },
+            |_url, _h, _p, _addrs, hop, _rem| async move {
+                Ok(HopOutcome::Redirect(format!("/loop{}", hop + 1)))
+            },
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(res.err().unwrap().contains("Too many redirects"));
+    }
+
+    #[tokio::test]
+    async fn allowed_hosts_enforced_only_when_provided() {
+        let pub_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let allowed = vec!["declared.example".to_string()];
+
+        // Blocked redirect to undeclared host when allowed_hosts is Some (execute_plugin_fetch)
+        let blocked = fetch_public_https_loop(
+            "https://declared.example/api",
+            Some(&allowed),
+            Duration::from_secs(5),
+            "test",
+            |_h, _p| async move { Ok(vec![pub_addr]) },
+            |_url, _h, _p, _addrs, hop, _rem| async move {
+                if hop == 0 {
+                    Ok(HopOutcome::Redirect("https://other.example/api".to_string()))
+                } else {
+                    unreachable!("must not follow redirect outside allowed_hosts")
+                }
+            },
+        )
+        .await;
+        assert!(blocked.is_err());
+
+        // Allowed redirect across valid public hosts when allowed_hosts is None (manifest/script)
+        let ok = fetch_public_https_loop(
+            "https://repo.example/manifest.json",
+            None,
+            Duration::from_secs(5),
+            "test",
+            |_h, _p| async move { Ok(vec![pub_addr]) },
+            |_url, _h, _p, _addrs, hop, _rem| async move {
+                if hop == 0 {
+                    Ok(HopOutcome::Redirect("https://cdn.example/manifest.json".to_string()))
+                } else {
+                    Ok(HopOutcome::Response(PublicFetchResult {
+                        status: 200,
+                        ok: true,
+                        headers: HashMap::new(),
+                        body: b"{}".to_vec(),
+                    }))
+                }
+            },
+        )
+        .await;
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn body_cap_enforces_exact_limit_content_length_and_streaming_abort() {
+        // 1. Exact limit passes (Content-Length == cap)
+        let mut exact = BodyAccumulator::new(Some(10), 10, "test").expect("exact cl allowed");
+        exact.push_chunk(&[b'a'; 4]).unwrap();
+        exact.push_chunk(&[b'b'; 6]).unwrap();
+        assert_eq!(exact.finish().len(), 10);
+
+        // 2. Limit + 1 fails (even when Content-Length is within cap, e.g. gzip expansion)
+        let mut over = BodyAccumulator::new(Some(10), 10, "test").expect("cl fits");
+        over.push_chunk(&[b'a'; 6]).unwrap();
+        assert!(over.push_chunk(&[b'b'; 5]).is_err());
+
+        // 3. Oversized Content-Length rejects early before any chunk is read
+        assert!(BodyAccumulator::new(Some(11), 10, "test").is_err());
+
+        // 4. Chunked body without Content-Length aborts immediately on overflowing chunk
+        let chunks = [&[b'1'; 4][..], &[b'2'; 4][..], &[b'3'; 3][..], &[b'4'; 4][..]];
+        let mut chunked = BodyAccumulator::new(None, 10, "test").expect("no cl allowed");
+        let mut processed = 0usize;
+        let mut aborted = false;
+        for ch in chunks {
+            processed += 1;
+            if chunked.push_chunk(ch).is_err() {
+                aborted = true;
+                break;
+            }
+        }
+        assert!(aborted);
+        assert_eq!(processed, 3, "must abort on chunk 3 without reading chunk 4");
     }
 }

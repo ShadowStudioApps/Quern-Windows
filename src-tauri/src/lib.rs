@@ -1701,8 +1701,7 @@ fn open_in_external_player(
 
 #[tauri::command]
 async fn install_plugin_repo(manifest_url: String) -> Result<DesktopState, String> {
-    let client = http_client();
-    let mut repo = fetch_and_validate_repo_manifest(&client, &manifest_url, now_ms()).await?;
+    let mut repo = fetch_and_validate_repo_manifest(&manifest_url, now_ms()).await?;
     let _guard = state_lock().lock().await;
     let mut state = read_state_from_disk();
     if let Some(existing) = state.plugin_repos.iter_mut().find(|r| r.id == repo.id) {
@@ -1728,17 +1727,15 @@ async fn install_plugin_repo(manifest_url: String) -> Result<DesktopState, Strin
 
 #[tauri::command]
 async fn refresh_plugin_repos() -> Result<DesktopState, String> {
-    let client = http_client();
     let existing_repos = {
         let _guard = state_lock().lock().await;
         read_state_from_disk().plugin_repos
     };
     let now = now_ms();
     let futs = existing_repos.iter().map(|existing| {
-        let c = client.clone();
         let ex = existing.clone();
         async move {
-            match fetch_and_validate_repo_manifest(&c, &ex.manifest_url, now).await {
+            match fetch_and_validate_repo_manifest(&ex.manifest_url, now).await {
                 Ok(mut updated) => {
                     updated.enabled = ex.enabled;
                     updated.order = ex.order;
@@ -1767,8 +1764,7 @@ async fn refresh_plugin_repos() -> Result<DesktopState, String> {
 
 #[tauri::command]
 async fn get_plugin_script(script_url: String, sha256: Option<String>) -> Result<String, String> {
-    let client = http_client();
-    fetch_plugin_script(&client, &script_url, sha256.as_deref()).await
+    fetch_plugin_script(&script_url, sha256.as_deref()).await
 }
 
 #[tauri::command]
