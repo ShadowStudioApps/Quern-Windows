@@ -4,7 +4,7 @@ A native Windows client for Stremio-compatible addons (protocol v3), Debrid serv
 
 Quern is a client only. It ships with no addons, sources or content: you add your own.
 
-**[Download Quern for Windows v1.1.0 (beta)](https://github.com/ShadowStudioApps/Quern-Windows/releases/download/v1.1.0/Quern-Windows-v1.1.0-setup.exe)** · Windows 10/11, 64-bit · [All releases](https://github.com/ShadowStudioApps/Quern-Windows/releases)
+**[Download Quern for Windows v1.2.0 (beta)](https://github.com/ShadowStudioApps/Quern-Windows/releases/download/v1.2.0/Quern-Windows-v1.2.0-setup.exe)** · Windows 10/11, 64-bit · [All releases](https://github.com/ShadowStudioApps/Quern-Windows/releases)
 
 ![Home](docs/screenshots/home.webp)
 
@@ -21,6 +21,7 @@ Use the download link above, or pick an installer from the [Releases](https://gi
 - **Account sync** with the Android apps: encrypted on your device, compatible with Quern TV, with recovery after a password change.
 - **Backup**: full backup and restore in the same `quern-backup` format the Android apps use, plus the `QUERN1:` sync code and Stremio import.
 - **Themes and icons**: six crystal themes, eight app icons, eight languages including Arabic (right-to-left).
+- **Desktop integration**: media keys, keyboard shortcuts, optional system tray and start with Windows, and addon links from the browser with confirmation.
 
 | Details | Series | Discover |
 | --- | --- | --- |
