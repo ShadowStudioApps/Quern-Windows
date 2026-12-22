@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Bookmark, Search } from "lucide-react";
 import { CollectionFolderModal } from "./components/CollectionFolderModal";
+import { DeepLinkModal } from "./components/DeepLinkModal";
 import { DetailView } from "./components/DetailView";
 import { FullscreenButton } from "./components/FullscreenButton";
 import {
@@ -86,12 +87,14 @@ import {
   accountSyncNow,
   autoRefreshAddonsIfDue,
   consumeCrashRecovery,
+  deepLinkConsumePending,
   fetchHomeRowsBatch,
   getAccountState,
   getMediaDetail,
   getMediaStreams,
   getRuntimeInfo,
   getSafeModeStatus,
+  listenDeepLink,
   loadDesktopState,
   markHomeStable,
   planHomeRowKeys,
@@ -122,6 +125,10 @@ import {
   listenUpdateProgress,
   WebDavEntry,
 } from "./data/storage";
+import {
+  DeepLinkAction,
+  pickNextDeepLinkToShow,
+} from "./data/deepLinkPolicy";
 import {
   DEFAULT_UPDATE_STATE,
   getUpdateEntriesForDialog,
@@ -231,6 +238,18 @@ export function App() {
   const searchTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const nextDeepLinkIdRef = useRef(1);
+  const [deepLinkQueue, setDeepLinkQueue] = useState<{ id: number; action: DeepLinkAction }[]>([]);
+
+  const drainPendingDeepLinks = useCallback(() => {
+    void deepLinkConsumePending().then((links) => {
+      if (links.length === 0) return;
+      setDeepLinkQueue((prev) => [
+        ...prev,
+        ...links.map((action) => ({ id: nextDeepLinkIdRef.current++, action })),
+      ]);
+    });
+  }, []);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const scrollByTabRef = useRef<Record<string, number>>({});
   const focusedCardKeyByTabRef = useRef<Record<string, string>>({});
@@ -534,6 +553,31 @@ export function App() {
       }
     })();
   }, [reloadHomeCatalogs]);
+
+  // Feature 5: Register bare-signal listener FIRST, then perform the initial pending drain
+  // so no browser link is ever delivered twice or missed during startup.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listenDeepLink(() => {
+      drainPendingDeepLinks();
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        drainPendingDeepLinks();
+      })
+      .catch(() => {
+        if (!disposed) drainPendingDeepLinks();
+      });
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [drainPendingDeepLinks]);
 
   // Step 16: Subscribe to live download progress events from Rust
   useEffect(() => {
@@ -2372,6 +2416,34 @@ export function App() {
       {showShortcuts && (
         <ShortcutsModal strings={strings} onClose={() => setShowShortcuts(false)} />
       )}
+
+      {/* Feature 5: Browser link confirmation / notice dialog (deferred until player closes) */}
+      {(() => {
+        const nextAction =
+          !pickerOpen && !showShortcuts
+            ? pickNextDeepLinkToShow(
+                deepLinkQueue.map((e) => e.action),
+                Boolean(playback)
+              )
+            : null;
+        if (!nextAction) return null;
+        const activeEntry = deepLinkQueue[0];
+        if (!activeEntry) return null;
+        return (
+          <DeepLinkModal
+            key={activeEntry.id}
+            action={activeEntry.action}
+            strings={strings}
+            onInstalled={(nextState) => {
+              updateState((prev) => ({ ...prev, addons: nextState.addons }));
+              void reloadHomeCatalogs();
+            }}
+            onClose={() => {
+              setDeepLinkQueue((prev) => prev.filter((e) => e.id !== activeEntry.id));
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

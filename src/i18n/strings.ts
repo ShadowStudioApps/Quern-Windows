@@ -539,6 +539,23 @@ export interface QuernStrings {
   trayPauseResumeLabel: string;
   trayQuitLabel: string;
   trayFirstHideNotice: string;
+  linksSectionTitle: string;
+  linksQuernRegisteredDesc: string;
+  stremioHandlerLabel: string;
+  stremioHandlerDesc: string;
+  stremioReplaceTitle: string;
+  stremioReplaceBody: string;
+  stremioReplaceConfirmBtn: string;
+  deepLinkNoticeTitle: string;
+  deepLinkUnsupportedMsg: string;
+  deepLinkRejectedMsg: string;
+  deepLinkAddonTitle: string;
+  deepLinkConfirmFetchBody: string;
+  deepLinkConfirmInstallBody: string;
+  deepLinkHostLabel: string;
+  deepLinkUrlLabel: string;
+  deepLinkPreviewBtn: string;
+  deepLinkInstallBtn: string;
 }
 
 const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
@@ -1033,6 +1050,23 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     trayPauseResumeLabel: "Pause / Resume",
     trayQuitLabel: "Quit",
     trayFirstHideNotice: "Quern is still running in the system tray.\nClick the tray icon to reopen, or right-click and choose Quit to exit.",
+    linksSectionTitle: "Browser Links",
+    linksQuernRegisteredDesc: "quern:// links open in Quern automatically (addon manifest links only, always confirmed before installing).",
+    stremioHandlerLabel: "Open stremio:// links with Quern",
+    stremioHandlerDesc: "Off by default so it never takes over from the Stremio app. Turning it off restores the previous handler.",
+    stremioReplaceTitle: "Replace existing stremio:// handler?",
+    stremioReplaceBody: "Another app is currently registered to open stremio:// links. Quern will remember it and restore it if you turn this toggle off.",
+    stremioReplaceConfirmBtn: "Replace handler",
+    deepLinkNoticeTitle: "Link not opened",
+    deepLinkUnsupportedMsg: "This link type is not supported. Only addon manifest links can be opened in Quern.",
+    deepLinkRejectedMsg: "This link was rejected because it is invalid, oversized, or does not point to a public HTTPS host.",
+    deepLinkAddonTitle: "Open addon link?",
+    deepLinkConfirmFetchBody: "Nothing has been fetched or installed yet. Verify the host and URL below before loading the addon manifest.",
+    deepLinkConfirmInstallBody: "Review the addon details below. Nothing is installed until you press Install.",
+    deepLinkHostLabel: "Host",
+    deepLinkUrlLabel: "HTTPS Manifest URL",
+    deepLinkPreviewBtn: "Load preview",
+    deepLinkInstallBtn: "Install addon",
   },
   ar: {
     brand: "QUERN",
@@ -1525,6 +1559,23 @@ const RAW_STRINGS: { en: QuernStrings; ar: QuernStrings } = {
     trayPauseResumeLabel: "إيقاف مؤقت / استئناف",
     trayQuitLabel: "إنهاء",
     trayFirstHideNotice: "لا يزال Quern يعمل في شريط النظام.\nانقر على أيقونة الشريط لإعادة الفتح، أو انقر بزر الماوس الأيمن واختر إنهاء للخروج.",
+    linksSectionTitle: "روابط المتصفح",
+    linksQuernRegisteredDesc: "تُفتح روابط quern:// تلقائياً في Quern (روابط إضافات manifest فقط وبموافقتك قبل التثبيت).",
+    stremioHandlerLabel: "فتح روابط stremio:// عبر Quern",
+    stremioHandlerDesc: "متوقف افتراضياً لعدم سحب الارتباط من تطبيق Stremio. إيقافه يعيد التطبيق السابق.",
+    stremioReplaceTitle: "استبدال معالج روابط stremio:// الحالي؟",
+    stremioReplaceBody: "يوجد تطبيق آخر مسجّل لفتح روابط stremio:// حالياً. سيحفظه Quern ويعيده عند إيقاف هذا الخيار.",
+    stremioReplaceConfirmBtn: "استبدال المعالج",
+    deepLinkNoticeTitle: "لم يتم فتح الرابط",
+    deepLinkUnsupportedMsg: "نوع هذا الرابط غير مدعوم. يمكن فتح روابط manifest الخاصة بالإضافات فقط.",
+    deepLinkRejectedMsg: "تم رفض هذا الرابط لأنه غير صالح أو طويل جداً أو لا يشير إلى مضيف HTTPS عام.",
+    deepLinkAddonTitle: "فتح رابط إضافة؟",
+    deepLinkConfirmFetchBody: "لم يتم جلب أو تثبيت أي شيء بعد. تحقق من المضيف والرابط قبل تحميل ملف الإضافة.",
+    deepLinkConfirmInstallBody: "راجع تفاصيل الإضافة أدناه. لن يتم التثبيت إلا بعد الضغط على تثبيت.",
+    deepLinkHostLabel: "المضيف",
+    deepLinkUrlLabel: "رابط HTTPS لملف Manifest",
+    deepLinkPreviewBtn: "عرض المعاينة",
+    deepLinkInstallBtn: "تثبيت الإضافة",
   },
 };
 

@@ -1,5 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  AddonLinkPreview,
+  DeepLinkAction,
+  DEFAULT_LINK_SETTINGS,
+  PublicLinkSettings,
+} from "./deepLinkPolicy";
 import { DetectedSkipSegments } from "./skipSegments";
 import {
   DEFAULT_UPDATE_STATE,
@@ -1429,4 +1435,53 @@ export async function listenTrayTogglePlay(handler: () => void): Promise<Unliste
 export async function listenTrayStopPlayback(handler: () => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen("tray://stop-playback", () => handler());
+}
+
+// =========================================================================
+// Feature 5: Browser Links (`quern://`, opt-in `stremio://`)
+// =========================================================================
+
+export async function deepLinkConsumePending(): Promise<DeepLinkAction[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<DeepLinkAction[]>("deep_link_consume_pending");
+  } catch {
+    return [];
+  }
+}
+
+export async function deepLinkPreviewAddon(rawUrl: string): Promise<AddonLinkPreview> {
+  return invoke<AddonLinkPreview>("deep_link_preview_addon", { rawUrl });
+}
+
+export async function deepLinkInstallAddon(manifestUrl: string): Promise<DesktopState> {
+  const next = await invoke<DesktopState>("deep_link_install_addon", { manifestUrl });
+  return normalizeLoadedState(next);
+}
+
+export async function deepLinkGetSettings(): Promise<PublicLinkSettings> {
+  if (!isTauriRuntime()) return DEFAULT_LINK_SETTINGS;
+  try {
+    return await invoke<PublicLinkSettings>("deep_link_get_settings");
+  } catch {
+    return DEFAULT_LINK_SETTINGS;
+  }
+}
+
+export async function deepLinkSetStremioHandler(
+  enabled: boolean,
+  confirmedReplace: boolean
+): Promise<PublicLinkSettings> {
+  if (!isTauriRuntime()) return { ...DEFAULT_LINK_SETTINGS, stremioEnabled: enabled };
+  return invoke<PublicLinkSettings>("deep_link_set_stremio_handler", {
+    enabled,
+    confirmedReplace,
+  });
+}
+
+export async function listenDeepLink(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen("deep-link://received", () => {
+    handler();
+  });
 }

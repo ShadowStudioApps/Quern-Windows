@@ -39,6 +39,10 @@ import {
   upsertCollectionFolder,
 } from "../data/stateReplay";
 import {
+  DEFAULT_LINK_SETTINGS,
+  PublicLinkSettings,
+} from "../data/deepLinkPolicy";
+import {
   accountConfirmStartFresh,
   accountDelete,
   accountReauthenticate,
@@ -51,6 +55,8 @@ import {
   backupRestoreV1,
   backupUnlockPreview,
   buildDiagnosticReport,
+  deepLinkGetSettings,
+  deepLinkSetStremioHandler,
   DEFAULT_TRAY_SETTINGS,
   exportQuern1Code,
   exportStateBackup,
@@ -324,7 +330,15 @@ export function SettingsView({
     void trayGetSettings()
       .then((s) => setTraySettings(s))
       .catch(() => {});
+    void deepLinkGetSettings()
+      .then((s) => setLinkSettings(s))
+      .catch(() => {});
   }, [section]);
+
+  // Feature 5: Opt-in stremio:// protocol handler (default OFF; never steals silently)
+  const [linkSettings, setLinkSettings] = useState<PublicLinkSettings>(DEFAULT_LINK_SETTINGS);
+  const [stremioConfirmHandler, setStremioConfirmHandler] = useState<string | null>(null);
+  const [linkErr, setLinkErr] = useState<string | null>(null);
 
   useEffect(() => {
     void tmdbGetStatus()
@@ -3287,6 +3301,49 @@ export function SettingsView({
                   </button>
                 </div>
               </div>
+
+              <div
+                style={{
+                  marginTop: 4,
+                  paddingTop: 14,
+                  borderTop: "1px solid var(--q-border)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 12,
+                }}
+              >
+                <div style={{ fontSize: 15, fontWeight: 700 }}>{strings.linksSectionTitle}</div>
+                <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                  {strings.linksQuernRegisteredDesc}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 13.5, fontWeight: 600 }}>{strings.stremioHandlerLabel}</div>
+                    <div style={{ fontSize: 12, color: "var(--q-text-muted)" }}>
+                      {safeMode.safeModeActive ? strings.startWithWindowsSafeMode : strings.stremioHandlerDesc}
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={linkSettings.stremioEnabled}
+                    onChange={(v) => {
+                      if (safeMode.safeModeActive) return;
+                      setLinkErr(null);
+                      void deepLinkSetStremioHandler(v, false)
+                        .then((res) => {
+                          if (res.needsConfirm && res.existingHandler) {
+                            setStremioConfirmHandler(res.existingHandler);
+                          } else {
+                            setLinkSettings(res);
+                          }
+                        })
+                        .catch((e) => setLinkErr(String(e)));
+                    }}
+                  />
+                </div>
+                {linkErr && (
+                  <div style={{ fontSize: 12.5, color: "#fca5a5" }}>{linkErr}</div>
+                )}
+              </div>
             </section>
           )}
 
@@ -3778,6 +3835,52 @@ export function SettingsView({
       )}
 
       {/* Licenses Modal */}
+      {stremioConfirmHandler && (
+        <div className="q-modal-backdrop" onClick={() => setStremioConfirmHandler(null)}>
+          <div className="q-modal" style={{ width: 480, maxWidth: "92vw" }} onClick={(e) => e.stopPropagation()}>
+            <div className="q-modal-header">
+              <h3 className="q-serif-title" style={{ fontSize: 18, margin: 0 }}>
+                {strings.stremioReplaceTitle}
+              </h3>
+            </div>
+            <div className="q-modal-body" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13.5, color: "#cbd5e1" }}>
+              <div>{strings.stremioReplaceBody}</div>
+              <div
+                dir="ltr"
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  background: "rgba(255,255,255,0.05)",
+                  border: "1px solid var(--q-border)",
+                  fontSize: 12,
+                  wordBreak: "break-all",
+                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                }}
+              >
+                {stremioConfirmHandler}
+              </div>
+            </div>
+            <div className="q-modal-footer" style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+              <button type="button" className="q-btn" onClick={() => setStremioConfirmHandler(null)}>
+                {strings.cancelBtn}
+              </button>
+              <button
+                type="button"
+                className="q-btn primary"
+                onClick={() => {
+                  setStremioConfirmHandler(null);
+                  void deepLinkSetStremioHandler(true, true)
+                    .then((res) => setLinkSettings(res))
+                    .catch((e) => setLinkErr(String(e)));
+                }}
+              >
+                {strings.stremioReplaceConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showLicenses && (
         <div className="q-modal-backdrop" onClick={() => setShowLicenses(false)}>
           <div className="q-modal" onClick={(e) => e.stopPropagation()}>

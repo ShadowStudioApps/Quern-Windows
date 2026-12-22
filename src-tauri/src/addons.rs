@@ -188,24 +188,11 @@ fn resource_supported(manifest: &Value, target: &str) -> bool {
     })
 }
 
-pub async fn fetch_manifest_with_client(
-    client: &Client,
-    raw_url: &str,
+pub fn parse_manifest_json(
+    manifest_url: String,
+    base_url: String,
+    root: &Value,
 ) -> Result<InstalledAddon, String> {
-    let (manifest_url, base_url) = normalize_manifest_url(raw_url)?;
-    let resp = client
-        .get(&manifest_url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach addon: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Addon returned HTTP {}", resp.status()));
-    }
-    let root: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid manifest JSON: {e}"))?;
-
     let id = root["id"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -275,12 +262,46 @@ pub async fn fetch_manifest_with_client(
         enabled: true,
         priority: 0,
         types,
-        supports_meta: resource_supported(&root, "meta"),
-        supports_stream: resource_supported(&root, "stream"),
-        supports_subtitles: resource_supported(&root, "subtitles"),
+        supports_meta: resource_supported(root, "meta"),
+        supports_stream: resource_supported(root, "stream"),
+        supports_subtitles: resource_supported(root, "subtitles"),
         catalogs,
         unresolved: false,
     })
+}
+
+/// Inserts or updates an installed addon matching **by `manifest_url`** (never `id`),
+/// so a link from another host can never silently replace a trusted addon.
+/// Preserves existing `enabled` and `priority` when updating the same URL.
+pub fn upsert_installed_addon(addons: &mut Vec<InstalledAddon>, mut addon: InstalledAddon) {
+    if let Some(existing) = addons.iter_mut().find(|a| a.manifest_url == addon.manifest_url) {
+        addon.enabled = existing.enabled;
+        addon.priority = existing.priority;
+        *existing = addon;
+    } else {
+        addon.priority = addons.len();
+        addons.push(addon);
+    }
+}
+
+pub async fn fetch_manifest_with_client(
+    client: &Client,
+    raw_url: &str,
+) -> Result<InstalledAddon, String> {
+    let (manifest_url, base_url) = normalize_manifest_url(raw_url)?;
+    let resp = client
+        .get(&manifest_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach addon: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Addon returned HTTP {}", resp.status()));
+    }
+    let root: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid manifest JSON: {e}"))?;
+    parse_manifest_json(manifest_url, base_url, &root)
 }
 
 fn parse_meta_item(v: &Value, fallback_type: &str) -> Option<MediaItem> {

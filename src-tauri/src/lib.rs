@@ -4,6 +4,7 @@ mod backup;
 mod cloud_import;
 mod crypto;
 mod debrid;
+mod deep_link;
 mod introdb;
 mod mpv_player;
 mod pin;
@@ -1006,17 +1007,10 @@ async fn account_delete() -> Result<AccountSyncResult, String> {
 #[tauri::command]
 async fn install_addon_url(manifest_url: String) -> Result<DesktopState, String> {
     let client = http_client();
-    let mut addon = fetch_manifest_with_client(&client, &manifest_url).await?;
+    let addon = fetch_manifest_with_client(&client, &manifest_url).await?;
     let _guard = state_lock().lock().await;
     let mut state = read_state_from_disk();
-    if let Some(existing) = state.addons.iter_mut().find(|a| a.manifest_url == addon.manifest_url) {
-        addon.enabled = existing.enabled;
-        addon.priority = existing.priority;
-        *existing = addon;
-    } else {
-        addon.priority = state.addons.len();
-        state.addons.push(addon);
-    }
+    addons::upsert_installed_addon(&mut state.addons, addon);
     write_state_to_disk(&state)?;
     Ok(state)
 }
@@ -2569,8 +2563,54 @@ fn tray_quit_app(app: AppHandle) {
     tray::quit_app_cleanly(&app, &state_dir());
 }
 
+// =========================================================================
+// Feature 5: Browser Links (`quern://`, opt-in `stremio://`) & Single Instance
+// =========================================================================
+
+#[tauri::command]
+fn deep_link_consume_pending() -> Vec<deep_link::DeepLinkAction> {
+    deep_link::drain_pending_links()
+}
+
+#[tauri::command]
+async fn deep_link_preview_addon(raw_url: String) -> Result<deep_link::AddonLinkPreview, String> {
+    deep_link::preview_addon_manifest_from_link(&raw_url).await
+}
+
+#[tauri::command]
+async fn deep_link_install_addon(manifest_url: String) -> Result<DesktopState, String> {
+    let addon = deep_link::fetch_addon_via_public_https(&manifest_url).await?;
+    let _guard = state_lock().lock().await;
+    let mut state = read_state_from_disk();
+    addons::upsert_installed_addon(&mut state.addons, addon);
+    write_state_to_disk(&state)?;
+    Ok(state)
+}
+
+#[tauri::command]
+fn deep_link_get_settings() -> deep_link::PublicLinkSettings {
+    deep_link::get_public_link_settings(&state_dir())
+}
+
+#[tauri::command]
+fn deep_link_set_stremio_handler(
+    enabled: bool,
+    confirmed_replace: bool,
+) -> Result<deep_link::PublicLinkSettings, String> {
+    let dir = state_dir();
+    let safe_mode_active = read_safe_mode(&dir).safe_mode_active;
+    deep_link::set_stremio_handler(&dir, enabled, confirmed_replace, safe_mode_active)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let launch_args: Vec<String> = std::env::args().collect();
+    if !deep_link::acquire_single_instance_or_forward(&launch_args) {
+        return;
+    }
+    if let Some(initial_link) = deep_link::extract_deep_link_arg(&launch_args) {
+        deep_link::push_pending_link(deep_link::parse_incoming_deep_link(&initial_link));
+    }
     let _ = on_app_launch(&state_dir());
     updater::on_app_launch(&state_dir(), env!("CARGO_PKG_VERSION"));
     adopt_stored_theme_conversion_on_startup();
@@ -2586,6 +2626,8 @@ pub fn run() {
             let args: Vec<String> = std::env::args().collect();
             let sm = read_safe_mode(&dir);
             tray::self_heal_autostart_if_needed(&dir, sm.safe_mode_active);
+            deep_link::self_heal_protocols_on_startup(&dir, sm.safe_mode_active);
+            deep_link::start_ipc_listener(app.handle().clone());
             if tray::should_hide_on_launch(&args, sm.safe_mode_active, tray_ready) {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
@@ -2800,7 +2842,12 @@ pub fn run() {
             tray_set_start_with_windows,
             tray_set_playback_state,
             tray_update_strings,
-            tray_quit_app
+            tray_quit_app,
+            deep_link_consume_pending,
+            deep_link_preview_addon,
+            deep_link_install_addon,
+            deep_link_get_settings,
+            deep_link_set_stremio_handler
         ])
         .run(tauri::generate_context!())
         .expect("error while running Quern Windows");

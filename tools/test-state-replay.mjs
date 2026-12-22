@@ -11,6 +11,10 @@ import {
   resolvePreferredAudioTrack,
 } from "../src/data/seriesPreferences.ts";
 import {
+  classifyDeepLinkForUi,
+  pickNextDeepLinkToShow,
+} from "../src/data/deepLinkPolicy.ts";
+import {
   findShortcutConflicts,
   isTextInputTarget,
   resolveGlobalShortcut,
@@ -1740,3 +1744,37 @@ console.log("audioLanguage parity tests passed (1/1)");
   assert.equal(stepPlaybackSpeed(2, 1), 2);
 }
 console.log("shortcuts Feature 2 tests passed (1/1)");
+
+// --- Feature 5: deep-link parser & playback-deferral tests ---
+{
+  assert.deepEqual(classifyDeepLinkForUi("stremio://addon.example/manifest.json"), {
+    kind: "addon_manifest",
+    manifestUrl: "https://addon.example/manifest.json",
+    host: "addon.example",
+  });
+  assert.deepEqual(classifyDeepLinkForUi("quern://addon.example/sub/manifest.json"), {
+    kind: "addon_manifest",
+    manifestUrl: "https://addon.example/sub/manifest.json",
+    host: "addon.example",
+  });
+  assert.equal(classifyDeepLinkForUi("quern://link").kind, "ignored");
+  assert.equal(classifyDeepLinkForUi("quern://QUERN1:abc").kind, "ignored");
+  assert.equal(classifyDeepLinkForUi("stremio://addon.example/page").kind, "ignored");
+  assert.equal(classifyDeepLinkForUi("http://addon.example/manifest.json").kind, "rejected");
+  assert.equal(classifyDeepLinkForUi("stremio://localhost/manifest.json").kind, "rejected");
+  assert.equal(classifyDeepLinkForUi("stremio://127.1/manifest.json").kind, "rejected");
+  assert.equal(classifyDeepLinkForUi("stremio://0x7f.1/manifest.json").kind, "rejected");
+  assert.equal(classifyDeepLinkForUi("stremio://192.168.1.10/manifest.json").kind, "rejected");
+  assert.equal(classifyDeepLinkForUi("stremio://user:pass@addon.example/manifest.json").kind, "rejected");
+  assert.equal(
+    classifyDeepLinkForUi(`stremio://addon.example/${"x".repeat(2100)}/manifest.json`).kind,
+    "rejected"
+  );
+
+  // Links arriving while playing must wait until the player closes
+  const q = [{ kind: "addon_manifest", manifestUrl: "https://addon.example/manifest.json", host: "addon.example" }];
+  assert.equal(pickNextDeepLinkToShow(q, true), null);
+  assert.deepEqual(pickNextDeepLinkToShow(q, false), q[0]);
+  assert.equal(pickNextDeepLinkToShow([], false), null);
+}
+console.log("deepLink Feature 5 tests passed (1/1)");

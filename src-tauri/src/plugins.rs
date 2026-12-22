@@ -9,7 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::time::Instant;
 
-const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_SCRIPT_BYTES: usize = 512 * 1024;
 const MAX_PLUGINS_PER_REPO: usize = 50;
 const MAX_HOSTS_PER_PLUGIN: usize = 10;
@@ -200,11 +200,11 @@ async fn resolve_and_validate_host(host: &str, port: u16) -> Result<Vec<SocketAd
     validate_resolved_addrs(host, addrs)
 }
 
-struct PublicFetchResult {
-    status: u16,
-    ok: bool,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+pub(crate) struct PublicFetchResult {
+    pub status: u16,
+    pub ok: bool,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
 }
 
 enum HopOutcome {
@@ -343,7 +343,8 @@ where
 /// requiring ALL addresses public, pinning ALL validated addresses via
 /// `resolve_to_addrs`, `redirect(Policy::none())`, `.no_proxy()`, hop limit,
 /// total deadline across hops, and streaming body-size cap.
-async fn fetch_public_https(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn fetch_public_https(
     url: &str,
     method: &str,
     headers: &HashMap<String, String>,
